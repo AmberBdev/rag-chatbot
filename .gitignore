@@ -1,0 +1,28 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Local data
+*.db
+rag_store/
+data/vectorstore/
+data/conversations.json
+PDF-20261205T141443Z-1-001/
+PDF-20261205T141443Z-1-001.zip
+
+# Test documents
+*.pdf
+*.txt
+!requirements.txt
+!tests/fixtures/sample.pdf
+
+# Internal planning & eval reports
+PLAN.md
+eval/report.md

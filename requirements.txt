@@ -1,0 +1,34 @@
+# Core LangChain stack
+langchain>=1.0.0,<2.0.0
+langchain-core>=1.0.0,<2.0.0
+langchain-community>=0.4.0,<1.0.0
+langchain-text-splitters>=1.0.0,<2.0.0
+
+# Vector store & Retrieval
+langchain-chroma>=1.0.0,<2.0.0
+chromadb>=1.5.0,<2.0.0
+rank-bm25>=0.2.2,<1.0.0
+
+# PDF parsing
+pymupdf>=2.0.0,<3.0.0
+
+# Providers (API & Local)
+langchain-openai>=1.0.0,<2.0.0
+langchain-anthropic>=1.0.0,<2.0.0
+langchain-google-genai>=4.0.0,<5.0.0
+langchain-ollama>=1.0.0,<2.0.0
+
+# Config, CLI, UI, Reliability
+pydantic>=2.10.0,<3.0.0
+pydantic-settings>=2.10.0,<3.0.0
+python-dotenv>=1.0.0,<2.0.0
+tenacity>=9.0.0,<10.0.0
+typer>=0.15.0,<1.0.0
+streamlit>=1.40.0,<2.0.0
+
+# Testing
+pytest>=8.0.0,<10.0.0
+
+# Optional local HuggingFace embeddings / cross-encoder reranking:
+# langchain-huggingface>=0.1.0
+# sentence-transformers>=3.0.0
