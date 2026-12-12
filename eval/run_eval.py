@@ -8,7 +8,6 @@ import statistics
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from rag.chain import RAGChatbot
 from rag.config import Settings
@@ -31,8 +30,8 @@ REFUSAL_MARKERS = (
 
 
 @dataclass
-class ModeEvalResult:
-    mode: str
+class EvalResult:
+    provider: str
     llm_model: str
     embedding_model: str
     hit_rate_semantic: float
@@ -81,13 +80,12 @@ def _keyword_match_ok(answer: str, expected_keywords: list[str]) -> bool:
     return hits >= max(1, (len(expected_keywords) + 1) // 2)
 
 
-def evaluate_mode(
-    mode: Literal["api", "local"],
+def evaluate_openrouter(
     questions: list[dict],
     *,
     retrieval_only: bool = False,
-) -> ModeEvalResult:
-    settings = Settings(mode=mode)
+) -> EvalResult:
+    settings = Settings()
     in_scope = [q for q in questions if q.get("in_scope", True)]
     out_of_scope = [q for q in questions if not q.get("in_scope", True)]
 
@@ -113,7 +111,7 @@ def evaluate_mode(
     memory_ok: bool | None = None
 
     if not retrieval_only:
-        bot = RAGChatbot(settings, retrieval_mode="hybrid", check_local=(mode == "local"))
+        bot = RAGChatbot(settings, retrieval_mode="hybrid")
         correct = 0
         e2e_times: list[float] = []
 
@@ -135,15 +133,15 @@ def evaluate_mode(
         # Multi-turn 7-turn memory check
         session = "eval_memory_7"
         for i in range(1, 8):
-            bot.ask(f"What is WAFFLED? (turn {i})", session_id=session)
+            bot.ask(f"Kháng sinh là gì? (turn {i})", session_id=session)
         memory_ok = bot.turn_count(session) == settings.max_history_turns
 
         answer_correctness = correct / max(1, len(in_scope))
         refusal_rate = refused / max(1, len(out_of_scope))
         avg_e2e_s = statistics.mean(e2e_times) if e2e_times else 0.0
 
-    return ModeEvalResult(
-        mode=mode,
+    return EvalResult(
+        provider="openrouter",
         llm_model=settings.active_llm_model,
         embedding_model=settings.active_embedding_model,
         hit_rate_semantic=hit_rates["semantic"],
@@ -157,15 +155,14 @@ def evaluate_mode(
     )
 
 
-def render_report(results: list[ModeEvalResult], total_questions: int) -> str:
+def render_report(results: list[EvalResult], total_questions: int) -> str:
     lines = [
         "# Báo cáo đánh giá RAG PDF Chatbot",
         "",
         f"- Tổng số câu hỏi đánh giá: **{total_questions}**",
+        "- Provider: **OpenRouter** (OpenAI-compatible API)",
         "",
-        "## So sánh API vs Local",
-        "",
-        "| Mode | LLM | Embedding | Hit@K Semantic | Hit@K Keyword | Hit@K Hybrid | Correctness | Refusal Rate | Retrieval (ms) | E2E (s) | 5-Turn Memory |",
+        "| Provider | LLM | Embedding | Hit@K Semantic | Hit@K Keyword | Hit@K Hybrid | Correctness | Refusal Rate | Retrieval (ms) | E2E (s) | 5-Turn Memory |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|:---:|",
     ]
     for r in results:
@@ -174,7 +171,7 @@ def render_report(results: list[ModeEvalResult], total_questions: int) -> str:
         e2e = f"{r.avg_e2e_s:.2f}" if r.avg_e2e_s is not None else "—"
         mem = "✅" if r.memory_5_turns_ok else ("❌" if r.memory_5_turns_ok is False else "—")
         lines.append(
-            f"| {r.mode} | `{r.llm_model}` | `{r.embedding_model}` | "
+            f"| {r.provider} | `{r.llm_model}` | `{r.embedding_model}` | "
             f"{r.hit_rate_semantic:.1%} | {r.hit_rate_keyword:.1%} | {r.hit_rate_hybrid:.1%} | "
             f"{corr} | {ref} | {r.avg_retrieval_ms:.1f} | {e2e} | {mem} |"
         )
@@ -186,17 +183,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run RAG evaluation and generate eval/report.md")
     parser.add_argument("--questions", type=Path, default=Path("eval/questions.jsonl"))
     parser.add_argument("--output", type=Path, default=Path("eval/report.md"))
-    parser.add_argument("--mode", choices=["api", "local", "both"], default="api")
     parser.add_argument("--retrieval-only", action="store_true", help="Only benchmark retrieval Hit@K.")
     args = parser.parse_args()
 
     setup_logging("INFO")
     questions = load_questions(args.questions)
-    modes: list[Literal["api", "local"]] = ["api", "local"] if args.mode == "both" else [args.mode]
 
-    results: list[ModeEvalResult] = []
-    for m in modes:
-        results.append(evaluate_mode(m, questions, retrieval_only=args.retrieval_only))
+    results: list[EvalResult] = [
+        evaluate_openrouter(questions, retrieval_only=args.retrieval_only)
+    ]
 
     report = render_report(results, len(questions))
     args.output.write_text(report, encoding="utf-8")

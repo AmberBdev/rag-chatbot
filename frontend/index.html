@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG PDF Chatbot</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <h1>📚 RAG PDF Chatbot</h1>
+
+      <section>
+        <div class="section-title">💬 Cuộc trò chuyện</div>
+        <button id="new-conversation-btn" class="primary block" type="button">➕ Cuộc trò chuyện mới</button>
+        <div id="conversation-list" class="conversation-list"></div>
+        <div class="row">
+          <input id="rename-input" type="text" placeholder="Tên mới cho cuộc trò chuyện đang mở" />
+          <button id="rename-btn" type="button">✏️ Đổi tên</button>
+        </div>
+        <p id="memory-counter" class="muted">🧠 Bộ nhớ hội thoại: đang nhớ 0/5 lượt</p>
+        <button id="clear-messages-btn" class="block" type="button">🧹 Xóa tin nhắn hội thoại này</button>
+      </section>
+
+      <hr />
+
+      <section>
+        <div class="section-title">⚙️ Cấu hình OpenRouter</div>
+        <label for="api-key-input">OPENROUTER_API_KEY</label>
+        <input id="api-key-input" type="password" autocomplete="off"
+               placeholder="Để trống để dùng key trong .env" />
+        <label for="llm-model-input">LLM Model</label>
+        <input id="llm-model-input" type="text" />
+        <label for="embedding-model-input">Embedding Model</label>
+        <input id="embedding-model-input" type="text" />
+        <label for="retrieval-select">Kiểu truy xuất</label>
+        <select id="retrieval-select">
+          <option value="hybrid">hybrid</option>
+          <option value="semantic">semantic</option>
+          <option value="keyword">keyword</option>
+        </select>
+        <label for="topk-range">Top K chunks: <span id="topk-value">5</span></label>
+        <input id="topk-range" type="range" min="1" max="15" value="5" />
+        <label for="source-filter">Lọc theo tài liệu</label>
+        <select id="source-filter">
+          <option value="">(Tất cả tài liệu)</option>
+        </select>
+      </section>
+
+      <hr />
+
+      <section>
+        <div class="section-title">📊 Trạng thái</div>
+        <p id="status-info" class="muted">Đang tải trạng thái…</p>
+        <p id="status-warning" class="warning" hidden>
+          Collection này chưa được index. Hãy nhấn nút <strong>Index tài liệu</strong> bên dưới.
+        </p>
+      </section>
+
+      <hr />
+
+      <section>
+        <div class="section-title">📄 Quản lý PDF</div>
+        <label for="file-input">Upload PDF (nhiều file)</label>
+        <input id="file-input" type="file" accept="application/pdf" multiple />
+        <button id="upload-btn" class="block" type="button">Tải lên</button>
+        <div id="upload-result" class="muted"></div>
+        <div class="row">
+          <button id="index-btn" type="button">Index tài liệu</button>
+          <button id="reset-index-btn" type="button">Reset &amp; Index</button>
+        </div>
+        <progress id="ingest-progress" value="0" max="1" hidden></progress>
+        <p id="ingest-status" class="muted"></p>
+      </section>
+    </aside>
+
+    <main class="main">
+      <header>
+        <h2 id="active-title">💬 Cuộc trò chuyện mới</h2>
+      </header>
+      <div id="messages" class="messages"></div>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" type="text" autocomplete="off"
+               placeholder="Nhập câu hỏi về tài liệu PDF…" />
+        <button id="send-btn" class="primary" type="submit">Gửi</button>
+      </form>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

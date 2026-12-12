@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ocr-service"
+version = "0.1.0"
+description = "Self-hosted OCR service (PaddleOCR-VL-1.8, Transformers engine) for the RAG chatbot"
+readme = "README.md"
+# PaddleOCR documents Python 3.9-3.13 as its verified range, so this module has its
+# own environment and does not share the main project's (3.14) .venv.
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    # Inference stack: full PaddleOCR-VL pipeline (PP-DocLayoutV4 + 0.9B VLM) on the
+    # Transformers engine. Paddle itself is not needed on this path.
+    "paddleocr[doc-parser]>=3.8.0",
+    "transformers>=5.10.0",
+    "torch>=2.6",
+    # HTTP service
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "python-multipart>=0.0.9,<1.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "pydantic-settings>=2.10.0,<3.0.0",
+    # PDF rasterisation / image decoding
+    "pymupdf>=1.24.0",
+    "pillow>=10.0.0",
+    "torchvision>=0.21",
+]
+
+[project.scripts]
+ocr-serve = "ocr_service.main:main"
+ocr-batch = "ocr_service.batch:main"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27.0,<1.0.0",
+    "pytest>=8.0.0,<10.0.0",
+    "ruff>=0.8.0",
+]
+
+# CUDA 12.8 wheels keep sm_75 (GTX 16xx / RTX 20xx) kernels and run on the
+# installed 595.x driver (CUDA 13.2 capable).
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ocr_service*"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

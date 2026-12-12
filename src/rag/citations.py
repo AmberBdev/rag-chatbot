@@ -59,15 +59,6 @@ def format_context(docs: list[Document]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-def format_citations_markdown(citations: list[Citation]) -> str:
-    """Render citations as a clean Markdown bullet list."""
-    if not citations:
-        return ""
-    lines = ["**Nguồn trích dẫn:**"]
-    for c in citations:
-        lines.append(f"- `[{c.source} – trang {c.page}]` — _{c.snippet}_")
-    return "\n".join(lines)
-
 
 def format_citations_text(citations: list[Citation]) -> str:
     """Render citations as plain text for CLI output."""

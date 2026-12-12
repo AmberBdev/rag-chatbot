@@ -3,25 +3,24 @@ __pycache__/
 *.pyc
 .DS_Store
 .env
+.env.*
+!.env.example
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
 build/
 dist/
+node_modules/
 
-# Local data
+# Local data (Qdrant local via Docker: vectors in data/qdrant_storage/;
+# embedded path for tests/offline: data/qdrant/; only auxiliary state is local)
 *.db
-rag_store/
-data/vectorstore/
-data/conversations.json
-PDF-20261205T141443Z-1-001/
-PDF-20261205T141443Z-1-001.zip
+data/
 
-# Test documents
+# Test documents (PDF gốc nằm trong data/ đã ignore ở trên; giữ *.pdf toàn cục
+# để tránh commit nhầm PDF thả ở root/subfolder. Không ignore *.txt toàn cục:
+# dễ nuốt mất file hợp lệ như LICENSE/requirements)
 *.pdf
-*.txt
-!requirements.txt
-!tests/fixtures/sample.pdf
 
 # Internal planning & eval reports
 PLAN.md

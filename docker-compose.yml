@@ -1,0 +1,14 @@
+# Qdrant local cho rag-chatbot.
+#   docker compose up -d     # khởi động (dashboard: http://localhost:6333/dashboard)
+#   docker compose down      # dừng (dữ liệu vẫn còn trong ./data/qdrant_storage/)
+# App kết nối qua QDRANT_URL=http://localhost:6333 (mặc định trong .env.example).
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: rag-chatbot-qdrant
+    ports:
+      - "6333:6333" # REST API + dashboard
+      - "6334:6334" # gRPC
+    volumes:
+      - ./data/qdrant_storage:/qdrant/storage
+    restart: unless-stopped

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal
 
 import typer
 
@@ -13,27 +13,21 @@ from rag.citations import format_citations_text
 from rag.config import Settings
 from rag.ingestion import ingest_pdfs
 from rag.providers import ProviderError, provider_summary
+from rag.qdrant_store import VectorStoreError, get_store_stats
 from rag.utils import setup_logging
-from rag.vectorstore import VectorStoreNotReadyError, get_store_stats
 
 app = typer.Typer(
     name="rag-cli",
-    help="Chatbot RAG trả lời từ file PDF (LangChain – API & Local mode).",
+    help="Chatbot RAG trả lời từ file PDF (LangChain + OpenRouter).",
     no_args_is_help=True,
 )
 
 
 def _load_settings(
-    mode: Optional[str] = None,
-    provider: Optional[str] = None,
-    pdf_dir: Optional[Path] = None,
-    retrieval: Optional[str] = None,
+    pdf_dir: Path | None = None,
+    retrieval: str | None = None,
 ) -> Settings:
     overrides: dict[str, object] = {}
-    if mode is not None:
-        overrides["mode"] = mode
-    if provider is not None:
-        overrides["api_provider"] = provider
     if pdf_dir is not None:
         overrides["pdf_dir"] = pdf_dir
     if retrieval is not None:
@@ -48,23 +42,17 @@ def _print_friendly_error(exc: Exception) -> None:
 
 
 @app.command()
-def status(
-    mode: Optional[Literal["api", "local"]] = typer.Option(
-        None, "--mode", "-m", help="Ghi đè MODE (api | local)."
-    ),
-    provider: Optional[Literal["openai", "anthropic", "google"]] = typer.Option(
-        None, "--provider", "-p", help="Ghi đè API_PROVIDER (google=Gemini Free | openai | anthropic)."
-    ),
-) -> None:
+def status() -> None:
     """Hiển thị cấu hình hiện tại và trạng thái index của collection."""
     try:
-        settings = _load_settings(mode=mode, provider=provider)
+        settings = _load_settings()
         summary = provider_summary(settings)
         stats = get_store_stats(settings)
-        typer.echo(f"Mode           : {summary['mode']} ({summary['backend']})")
+        typer.echo(f"Provider       : {summary['provider']} ({summary['base_url']})")
         typer.echo(f"LLM model      : {summary['llm_model']}")
         typer.echo(f"Embedding model: {summary['embedding_model']}")
         typer.echo(f"Collection ID  : {stats['collection_id']}")
+        typer.echo(f"Qdrant         : {settings.qdrant_location}")
         typer.echo(f"PDF dir        : {settings.pdf_dir}")
         typer.echo(f"Indexed        : {'Có' if stats['exists'] else 'Chưa'}")
         typer.echo(f"Files / Pages / Chunks: {stats['file_count']} / {stats['page_count']} / {stats['chunk_count']}")
@@ -77,21 +65,15 @@ def status(
 @app.command()
 def ingest(
     reset: bool = typer.Option(False, "--reset", help="Xóa collection cũ và index lại từ đầu."),
-    mode: Optional[Literal["api", "local"]] = typer.Option(
-        None, "--mode", "-m", help="Ghi đè MODE (api | local)."
-    ),
-    provider: Optional[Literal["openai", "anthropic", "google"]] = typer.Option(
-        None, "--provider", "-p", help="Ghi đè API_PROVIDER (google=Gemini Free | openai | anthropic)."
-    ),
-    pdf_dir: Optional[Path] = typer.Option(
+    pdf_dir: Path | None = typer.Option(
         None, "--pdf-dir", help="Thư mục chứa PDF (mặc định đọc từ .env)."
     ),
 ) -> None:
-    """Nạp và index toàn bộ file PDF trong thư mục cấu hình."""
+    """Nạp và index toàn bộ file PDF/Markdown trong thư mục cấu hình."""
     try:
-        settings = _load_settings(mode=mode, provider=provider, pdf_dir=pdf_dir)
+        settings = _load_settings(pdf_dir=pdf_dir)
         typer.echo(
-            f"Bắt đầu ingest | mode={settings.mode} | embedding={settings.active_embedding_model} "
+            f"Bắt đầu ingest | provider=openrouter | embedding={settings.active_embedding_model} "
             f"| pdf_dir={settings.pdf_dir}"
         )
 
@@ -105,7 +87,7 @@ def ingest(
         )
         typer.secho("\nHoàn tất ingestion!", fg=typer.colors.GREEN)
         typer.echo(f"  Collection    : {stats.collection_id}")
-        typer.echo(f"  Tổng file PDF : {stats.total_files}")
+        typer.echo(f"  Tổng file     : {stats.total_files}")
         typer.echo(f"  Đã index mới  : {stats.indexed_files}")
         typer.echo(f"  Bỏ qua (cũ)   : {stats.skipped_files}")
         typer.echo(f"  Đã gỡ bỏ      : {stats.removed_files}")
@@ -115,7 +97,7 @@ def ingest(
         typer.echo(f"  Thời gian     : {stats.elapsed_seconds:.2f}s")
         if stats.failed_files:
             typer.secho("  File lỗi: " + ", ".join(stats.failed_files), fg=typer.colors.YELLOW)
-    except (ValueError, ProviderError, VectorStoreNotReadyError) as exc:
+    except (ValueError, ProviderError, VectorStoreError) as exc:
         _print_friendly_error(exc)
         raise typer.Exit(code=1)
     except Exception as exc:
@@ -126,28 +108,21 @@ def ingest(
 @app.command()
 def ask(
     question: str = typer.Argument(..., help="Câu hỏi cần tra cứu trong tài liệu PDF."),
-    mode: Optional[Literal["api", "local"]] = typer.Option(
-        None, "--mode", "-m", help="Ghi đè MODE (api | local)."
-    ),
-    provider: Optional[Literal["openai", "anthropic", "google"]] = typer.Option(
-        None, "--provider", "-p", help="Ghi đè API_PROVIDER (google=Gemini Free | openai | anthropic)."
-    ),
-    retrieval: Optional[Literal["hybrid", "semantic", "keyword"]] = typer.Option(
+    retrieval: Literal["hybrid", "semantic", "keyword"] | None = typer.Option(
         None, "--retrieval", "-r", help="Kiểu truy xuất: hybrid | semantic | keyword."
     ),
-    source: Optional[str] = typer.Option(
+    source: str | None = typer.Option(
         None, "--source", "-s", help="Lọc theo tên file, rel_path hoặc chủ đề."
     ),
     no_stream: bool = typer.Option(False, "--no-stream", help="Tắt streaming."),
 ) -> None:
     """Hỏi một câu đơn lẻ và in câu trả lời kèm nguồn trích dẫn."""
     try:
-        settings = _load_settings(mode=mode, provider=provider, retrieval=retrieval)
+        settings = _load_settings(retrieval=retrieval)
         bot = RAGChatbot(
             settings,
             retrieval_mode=retrieval,
             source_filter=source,
-            check_local=(settings.mode == "local"),
         )
 
         if no_stream:
@@ -170,7 +145,7 @@ def ask(
             citations_str = format_citations_text(final_resp.citations)
             if citations_str:
                 typer.echo("\n" + citations_str)
-    except (ValueError, ProviderError, VectorStoreNotReadyError) as exc:
+    except (ValueError, ProviderError, VectorStoreError) as exc:
         _print_friendly_error(exc)
         raise typer.Exit(code=1)
     except Exception as exc:
@@ -180,32 +155,25 @@ def ask(
 
 @app.command()
 def chat(
-    mode: Optional[Literal["api", "local"]] = typer.Option(
-        None, "--mode", "-m", help="Ghi đè MODE (api | local)."
-    ),
-    provider: Optional[Literal["openai", "anthropic", "google"]] = typer.Option(
-        None, "--provider", "-p", help="Ghi đè API_PROVIDER (google=Gemini Free | openai | anthropic)."
-    ),
-    retrieval: Optional[Literal["hybrid", "semantic", "keyword"]] = typer.Option(
+    retrieval: Literal["hybrid", "semantic", "keyword"] | None = typer.Option(
         None, "--retrieval", "-r", help="Kiểu truy xuất: hybrid | semantic | keyword."
     ),
-    source: Optional[str] = typer.Option(
+    source: str | None = typer.Option(
         None, "--source", "-s", help="Lọc theo tên file, rel_path hoặc chủ đề."
     ),
     session: str = typer.Option("cli_default", "--session", help="Session ID cho bộ nhớ hội thoại."),
 ) -> None:
     """Mở vòng lặp hội thoại tương tác (nhớ 5 lượt gần nhất)."""
     try:
-        settings = _load_settings(mode=mode, provider=provider, retrieval=retrieval)
+        settings = _load_settings(retrieval=retrieval)
         bot = RAGChatbot(
             settings,
             retrieval_mode=retrieval,
             source_filter=source,
-            check_local=(settings.mode == "local"),
         )
         summary = provider_summary(settings)
         typer.secho(
-            f"RAG Chat [{summary['mode']}/{summary['llm_model']} | {settings.retrieval_mode}]",
+            f"RAG Chat [{summary['provider']}/{summary['llm_model']} | {settings.retrieval_mode}]",
             fg=typer.colors.CYAN,
             bold=True,
         )
@@ -251,7 +219,7 @@ def chat(
             except Exception as exc:
                 typer.echo("")
                 _print_friendly_error(exc)
-    except (ValueError, ProviderError, VectorStoreNotReadyError) as exc:
+    except (ValueError, ProviderError, VectorStoreError) as exc:
         _print_friendly_error(exc)
         raise typer.Exit(code=1)
     except Exception as exc:

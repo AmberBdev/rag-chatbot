@@ -1,14 +1,14 @@
-"""PDF ingestion pipeline: recursive load -> clean -> split -> batch embed -> Chroma + BM25."""
+"""Ingestion pipeline: recursive PDF/Markdown load -> clean -> semantic/recursive split -> batch embed -> Qdrant + BM25."""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
-import pickle
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -19,18 +19,17 @@ from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from tenacity import retry, stop_after_attempt, wait_exponential
 
+from rag.chunking import semantic_split_documents
 from rag.config import Settings
 from rag.providers import embedding_id, get_embeddings
-from rag.utils import normalize_nfc, sha256_file
-from rag.vectorstore import (
-    delete_file_vectors,
-    get_all_documents,
+from rag.qdrant_store import (
     get_bm25_path,
     load_manifest,
-    open_vectorstore,
+    open_qdrant_store,
     reset_collection,
     save_manifest,
 )
+from rag.utils import normalize_nfc, sha256_file
 
 logger = logging.getLogger("rag.ingestion")
 
@@ -38,6 +37,13 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\xad\ufffd]")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
 _HYPHEN_BREAK_RE = re.compile(r"(\w)-\n(\w)")
+
+# Markdown corpus produced by the OCR pipeline: pages are marked with
+# level-2 "## Trang <n>" headings, sections use deeper headings (### ...).
+_MD_PAGE_HEADING_RE = re.compile(r"^##\s+Trang\s+(\d+)\s*$", re.IGNORECASE)
+_MD_H2_RE = re.compile(r"^##\s+(.+?)\s*$")
+_MD_H1_RE = re.compile(r"^#\s+(.+?)\s*$")
+SUPPORTED_SUFFIXES = frozenset({".pdf", ".md"})
 
 
 @dataclass
@@ -171,6 +177,8 @@ def load_pdf_documents(
                     "rel_path": rel_path,
                     "topic": topic,
                     "page": page_num,
+                    "format": "pdf",
+                    "heading": "",
                 },
             )
         )
@@ -178,20 +186,75 @@ def load_pdf_documents(
     return documents, len(raw_pages), scanned_pages
 
 
-def split_documents(
-    docs: list[Document],
-    *,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 150,
-) -> list[Document]:
-    """Split page Documents into overlapping chunks with deterministic chunk_id metadata."""
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        separators=["\n\n", "\n", ". ", "; ", ", ", " ", ""],
-    )
-    chunks = splitter.split_documents(docs)
+def load_markdown_documents(
+    md_path: Path,
+    base_dir: Path,
+) -> tuple[list[Document], int, int]:
+    """Load a Markdown file (OCR output) into per-page Documents.
 
+    Segmentation follows level-2 headings: a ``## Trang <n>`` heading sets the
+    ``page`` metadata used for citations (matching the source PDF page); any other
+    ``##`` section gets a sequential page number. Deeper headings stay in the body
+    as retrieval context. Returns ``(documents, segment_count, 0)``.
+    """
+    rel_path = str(md_path.relative_to(base_dir)) if md_path.is_relative_to(base_dir) else md_path.name
+    topic = md_path.relative_to(base_dir).parts[0] if (
+        md_path.is_relative_to(base_dir) and len(md_path.relative_to(base_dir).parts) > 1
+    ) else "root"
+
+    text = normalize_nfc(md_path.read_text(encoding="utf-8", errors="replace"))
+
+    # Split into segments at level-2 headings, keeping the heading with its body.
+    raw_segments: list[tuple[str, list[str]]] = []  # (heading_text, body_lines)
+    heading = ""
+    lines: list[str] = []
+    for line in text.splitlines():
+        if _MD_H2_RE.match(line):
+            raw_segments.append((heading, lines))
+            heading = _MD_H2_RE.match(line).group(1)  # type: ignore[union-attr]
+            lines = []
+        else:
+            lines.append(line)
+    raw_segments.append((heading, lines))
+
+    documents: list[Document] = []
+    seq_page = 0
+    for seg_heading, seg_lines in raw_segments:
+        page_match = _MD_PAGE_HEADING_RE.match(f"## {seg_heading}")
+        if page_match:
+            page_num = int(page_match.group(1))
+            heading_label = seg_heading
+        else:
+            seq_page += 1
+            page_num = seq_page
+            heading_label = seg_heading
+        body = "\n".join(seg_lines).strip()
+        # Preamble (before the first ##) is usually just the "# Title" line + TOC;
+        # keep it only when it carries real content beyond the title line.
+        cleaned = clean_page_text(body)
+        if not cleaned:
+            continue
+        if heading_label and not page_match and cleaned != heading_label:
+            cleaned = f"{heading_label}\n{cleaned}"
+        documents.append(
+            Document(
+                page_content=cleaned,
+                metadata={
+                    "source": md_path.name,
+                    "rel_path": rel_path,
+                    "topic": topic,
+                    "page": page_num,
+                    "format": "md",
+                    "heading": heading_label,
+                },
+            )
+        )
+
+    return documents, len(raw_segments), 0
+
+
+def _assign_chunk_ids(chunks: list[Document]) -> list[Document]:
+    """Assign deterministic ``{rel_path}#p{page}_c{idx}`` ids in document order."""
     per_page_counter: Counter[tuple[str, int]] = Counter()
     for chunk in chunks:
         rel_path = str(chunk.metadata.get("rel_path", chunk.metadata.get("source", "unknown")))
@@ -199,12 +262,64 @@ def split_documents(
         idx = per_page_counter[(rel_path, page)]
         per_page_counter[(rel_path, page)] += 1
         chunk.metadata["chunk_id"] = f"{rel_path}#p{page}_c{idx}"
-
     return chunks
 
 
+def split_documents(
+    docs: list[Document],
+    *,
+    chunk_size: int = 1000,
+    chunk_overlap: int = 150,
+    embeddings: Embeddings | None = None,
+    chunking_strategy: str = "recursive",
+    semantic_break_percentile: float = 10.0,
+    semantic_min_chunk_chars: int = 200,
+    embedding_batch_size: int = 64,
+    embedding_workers: int = 4,
+) -> list[Document]:
+    """Split page Documents into chunks with deterministic chunk_id metadata.
+
+    ``chunking_strategy="semantic"`` (default in Settings) groups sentences by
+    embedding similarity and requires ``embeddings``; ``chunk_size`` is then the
+    hard cap. ``"recursive"`` keeps the fixed-size character splitter.
+    """
+    if chunking_strategy == "semantic":
+        if embeddings is None:
+            raise ValueError(
+                "Semantic chunking requires embeddings; pass embeddings= (ingest does)."
+            )
+        chunks = semantic_split_documents(
+            docs,
+            embeddings,
+            max_chunk_chars=chunk_size,
+            break_percentile=semantic_break_percentile,
+            min_chunk_chars=semantic_min_chunk_chars,
+            batch_size=embedding_batch_size,
+            workers=embedding_workers,
+        )
+    elif chunking_strategy == "recursive":
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            separators=["\n\n", "\n", ". ", "; ", ", ", " ", ""],
+        )
+        chunks = splitter.split_documents(docs)
+    else:
+        raise ValueError(f"Unknown chunking_strategy: {chunking_strategy!r}")
+    return _assign_chunk_ids(chunks)
+
+def discover_documents(doc_dir: Path) -> list[Path]:
+    """Recursively find all supported document files (PDF + Markdown) under doc_dir."""
+    if not doc_dir.exists():
+        return []
+    return sorted(
+        p for p in doc_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES and not p.name.startswith(".")
+    )
+
+
 def discover_pdfs(pdf_dir: Path) -> list[Path]:
-    """Recursively find all PDF files under pdf_dir."""
+    """Recursively find all PDF files under pdf_dir (kept for compatibility)."""
     if not pdf_dir.exists():
         return []
     return sorted(
@@ -235,7 +350,7 @@ def load_bm25_documents(
     settings: Settings,
     collection_id: str | None = None,
 ) -> list[Document]:
-    """Load persisted chunk documents for BM25 retrieval (with legacy pickle migration)."""
+    """Load persisted chunk documents for BM25 retrieval."""
     path = get_bm25_path(settings, collection_id)
     if path.exists():
         try:
@@ -251,21 +366,10 @@ def load_bm25_documents(
         except Exception as exc:
             logger.warning("Không đọc được BM25 JSON %s (%s); sẽ đồng bộ lại.", path, exc)
             return []
-
-    legacy_path = path.with_suffix(".pkl")
-    if legacy_path.exists():
-        try:
-            with legacy_path.open("rb") as fh:
-                docs = pickle.load(fh)
-            if isinstance(docs, list):
-                save_bm25_documents(docs, settings, collection_id)
-                return docs
-        except Exception as exc:
-            logger.warning("Không đọc được BM25 legacy %s (%s); sẽ đồng bộ lại.", legacy_path, exc)
     return []
 
 
-def ingest_pdfs(
+def ingest_documents(
     settings: Settings,
     *,
     pdf_dir: Path | None = None,
@@ -274,7 +378,7 @@ def ingest_pdfs(
     collection_id: str | None = None,
     progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> IngestionStats:
-    """Run incremental PDF ingestion into Chroma and sync the BM25 index."""
+    """Run incremental document (PDF + Markdown) ingestion into Qdrant and sync BM25."""
     t0 = time.perf_counter()
     cid = collection_id or embedding_id(settings)
     source_dir = Path(pdf_dir) if pdf_dir is not None else Path(settings.pdf_dir)
@@ -283,16 +387,16 @@ def ingest_pdfs(
         reset_collection(settings, cid)
 
     stats = IngestionStats(collection_id=cid)
-    pdf_files = discover_pdfs(source_dir)
+    pdf_files = discover_documents(source_dir)
     stats.total_files = len(pdf_files)
 
     if not pdf_files:
-        logger.warning("Không tìm thấy file PDF nào trong thư mục: %s", source_dir)
+        logger.warning("Không tìm thấy file PDF/Markdown nào trong thư mục: %s", source_dir)
         stats.elapsed_seconds = time.perf_counter() - t0
         return stats
 
     emb = embeddings if embeddings is not None else get_embeddings(settings)
-    store = open_vectorstore(settings, embeddings=emb, collection_id=cid, must_exist=False)
+    store = open_qdrant_store(settings, embeddings=emb, collection_id=cid, must_exist=False)
     manifest = load_manifest(settings, cid)
 
     current_rel_paths: set[str] = set()
@@ -303,8 +407,8 @@ def ingest_pdfs(
         wait=wait_exponential(multiplier=1, min=1, max=16),
         reraise=True,
     )
-    def _add_batch(batch_docs: list[Document], batch_ids: list[str]) -> None:
-        store.add_documents(batch_docs, ids=batch_ids)
+    def _add_batch(batch_docs: list[Document], batch_file_sha256: str) -> None:
+        store.upsert_documents(batch_docs, file_sha256=batch_file_sha256)
 
     # 1. Remove vectors for files deleted from disk.
     for pdf_path in pdf_files:
@@ -313,7 +417,7 @@ def ingest_pdfs(
     deleted_paths = [rp for rp in list(manifest.keys()) if rp not in current_rel_paths]
     for rp in deleted_paths:
         logger.info("Xóa vector của file đã bị gỡ: %s", rp)
-        delete_file_vectors(store, rp)
+        store.delete_by_rel_path(rp)
         manifest.pop(rp, None)
         stats.removed_files += 1
         store_modified = True
@@ -344,14 +448,22 @@ def ingest_pdfs(
         # Modified file: clean up old vectors before re-adding.
         if prev:
             logger.info("File thay đổi, cập nhật lại: %s", rel_path)
-            delete_file_vectors(store, rel_path)
+            store.delete_by_rel_path(rel_path)
 
         try:
-            page_docs, page_count, scanned_count = load_pdf_documents(pdf_path, source_dir)
+            if pdf_path.suffix.lower() == ".md":
+                page_docs, page_count, scanned_count = load_markdown_documents(pdf_path, source_dir)
+            else:
+                page_docs, page_count, scanned_count = load_pdf_documents(pdf_path, source_dir)
             chunks = split_documents(
                 page_docs,
                 chunk_size=settings.chunk_size,
                 chunk_overlap=settings.chunk_overlap,
+                embeddings=emb,
+                chunking_strategy=settings.chunking_strategy,
+                semantic_break_percentile=settings.semantic_break_percentile,
+                semantic_min_chunk_chars=settings.semantic_min_chunk_chars,
+                embedding_batch_size=settings.embedding_batch_size,
             )
             if not chunks:
                 logger.warning("Không trích xuất được nội dung text từ: %s", rel_path)
@@ -363,10 +475,15 @@ def ingest_pdfs(
                 store_modified = True
                 continue
 
-            for start in range(0, len(chunks), batch_size):
-                batch = chunks[start : start + batch_size]
-                ids = [str(doc.metadata["chunk_id"]) for doc in batch]
-                _add_batch(batch, ids)
+            batches = [chunks[s : s + batch_size] for s in range(0, len(chunks), batch_size)]
+            if settings.embedding_workers > 1 and len(batches) > 1:
+                with ThreadPoolExecutor(max_workers=settings.embedding_workers) as executor:
+                    futures = [executor.submit(_add_batch, b, file_hash) for b in batches]
+                    for future in futures:
+                        future.result()  # re-raises the first batch failure
+            else:
+                for batch in batches:
+                    _add_batch(batch, file_hash)
 
             manifest[rel_path] = {
                 "sha256": file_hash,
@@ -393,12 +510,32 @@ def ingest_pdfs(
 
     save_manifest(manifest, settings, cid)
 
-    # 3. Sync BM25 corpus whenever Chroma changed or bm25 file is missing.
+    # 3. Sync BM25 corpus whenever Qdrant changed or bm25 file is missing.
     bm25_path = get_bm25_path(settings, cid)
     if store_modified or not bm25_path.exists():
-        all_docs = get_all_documents(store)
+        all_docs = store.scroll_all_documents()
         save_bm25_documents(all_docs, settings, cid)
         logger.info("Đã đồng bộ BM25 index (%d chunks) tại %s", len(all_docs), bm25_path)
 
     stats.elapsed_seconds = time.perf_counter() - t0
     return stats
+
+
+def ingest_pdfs(
+    settings: Settings,
+    *,
+    pdf_dir: Path | None = None,
+    embeddings: Embeddings | None = None,
+    reset: bool = False,
+    collection_id: str | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+) -> IngestionStats:
+    """Backward-compatible alias for :func:`ingest_documents` (PDF + Markdown)."""
+    return ingest_documents(
+        settings,
+        pdf_dir=pdf_dir,
+        embeddings=embeddings,
+        reset=reset,
+        collection_id=collection_id,
+        progress_callback=progress_callback,
+    )

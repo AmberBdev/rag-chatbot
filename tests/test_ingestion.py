@@ -10,9 +10,20 @@ import pytest
 from langchain_core.embeddings import FakeEmbeddings
 
 from rag.config import Settings
-from rag.ingestion import clean_page_text, ingest_pdfs, load_pdf_documents
+from rag.ingestion import (
+    clean_page_text,
+    discover_documents,
+    ingest_documents,
+    ingest_pdfs,
+    load_markdown_documents,
+    load_pdf_documents,
+)
+from rag.qdrant_store import (
+    VectorStoreNotReadyError,
+    get_store_stats,
+    open_qdrant_store,
+)
 from rag.retriever import build_retriever, tokenize_for_bm25
-from rag.vectorstore import VectorStoreNotReadyError, get_store_stats, open_vectorstore
 
 
 def _make_pdf(path: Path, pages: list[str]) -> None:
@@ -78,9 +89,9 @@ def test_ingestion_incremental_idempotent_and_corrupt_handling(tmp_path: Path) -
 
     settings = Settings(
         _env_file=None,
-        mode="local",
         pdf_dir=pdf_dir,
-        vectorstore_dir=vs_dir,
+        state_dir=vs_dir / "state",
+        qdrant_path=vs_dir / "qdrant",
         chunk_size=400,
         chunk_overlap=50,
     )
@@ -136,9 +147,9 @@ def test_hybrid_retriever_exact_keyword_and_filter_and_speed(tmp_path: Path) -> 
 
     settings = Settings(
         _env_file=None,
-        mode="local",
         pdf_dir=pdf_dir,
-        vectorstore_dir=vs_dir,
+        state_dir=vs_dir / "state",
+        qdrant_path=vs_dir / "qdrant",
         top_k=3,
         min_relevance_score=0.0,
     )
@@ -171,11 +182,69 @@ def test_hybrid_retriever_exact_keyword_and_filter_and_speed(tmp_path: Path) -> 
     assert all(d.metadata["topic"] == "waf" for d in filtered_docs)
 
 
-def test_open_vectorstore_must_exist_raises_helpful_error(tmp_path: Path) -> None:
+def test_markdown_ingestion_pages_headings_and_idempotency(tmp_path: Path) -> None:
+    doc_dir = tmp_path / "docs"
+    vs_dir = tmp_path / "vs_md"
+    doc_dir.mkdir(parents=True)
+    (doc_dir / "khangsinh.md").write_text(
+        "# Hướng dẫn kháng sinh\n"
+        "## Trang 1\n"
+        "Trang đầu nói về cơ chế kháng sinh và mã KS-101.\n"
+        "## Trang 2\n"
+        "Trang hai nói về viêm phổi cộng đồng và mã KS-202.\n",
+        encoding="utf-8",
+    )
+    (doc_dir / "khong_co_trang.md").write_text(
+        "# Tài liệu không đánh số trang\n"
+        "## Phần chẩn đoán\n"
+        "Đoạn chẩn đoán nhiễm trùng đường tiểu mã KS-303.\n",
+        encoding="utf-8",
+    )
+
+    # Loader: page comes from "## Trang <n>", otherwise sequential.
+    docs, _, _ = load_markdown_documents(doc_dir / "khangsinh.md", doc_dir)
+    pages = {d.metadata["page"] for d in docs}
+    assert 1 in pages and 2 in pages
+    page2 = next(d for d in docs if d.metadata["page"] == 2)
+    assert page2.metadata["source"] == "khangsinh.md"
+    assert page2.metadata["format"] == "md"
+    assert "KS-202" in page2.page_content
+
+    assert {p.suffix for p in discover_documents(doc_dir)} == {".md"}
+
     settings = Settings(
         _env_file=None,
-        mode="local",
-        vectorstore_dir=tmp_path / "empty_vs",
+        pdf_dir=doc_dir,
+        state_dir=vs_dir / "state",
+        qdrant_path=vs_dir / "qdrant",
+        chunk_size=400,
+        chunk_overlap=50,
+    )
+    fake_emb = FakeEmbeddings(size=32)
+
+    stats1 = ingest_documents(settings, embeddings=fake_emb)
+    assert stats1.total_files == 2
+    assert stats1.indexed_files == 2
+    assert len(stats1.failed_files) == 0
+
+    # Second run is idempotent via the SHA-256 manifest.
+    stats2 = ingest_documents(settings, embeddings=fake_emb)
+    assert stats2.indexed_files == 0
+    assert stats2.skipped_files == 2
+
+    # Hybrid retrieval finds the exact code on the right markdown page.
+    retriever = build_retriever(settings, embeddings=fake_emb, retrieval_mode="keyword")
+    found = retriever.invoke("KS-202 viêm phổi")
+    assert found
+    assert found[0].metadata["source"] == "khangsinh.md"
+    assert found[0].metadata["page"] == 2
+
+
+def test_open_qdrant_store_must_exist_raises_helpful_error(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        state_dir=tmp_path / "empty_state",
+        qdrant_path=tmp_path / "empty_qdrant",
     )
     with pytest.raises(VectorStoreNotReadyError, match="ingest"):
-        open_vectorstore(settings, embeddings=FakeEmbeddings(size=16), must_exist=True)
+        open_qdrant_store(settings, embeddings=FakeEmbeddings(size=16), must_exist=True)

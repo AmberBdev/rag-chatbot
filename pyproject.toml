@@ -5,11 +5,56 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rag-chatbot"
 version = "0.1.0"
-description = "PDF RAG Chatbot powered by LangChain (API & Local modes, Hybrid Retrieval, 5-turn Memory)"
-requires-python = ">=3.10"
+description = "PDF RAG Chatbot powered by LangChain + OpenRouter (Hybrid Retrieval, 5-turn Memory)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Core LangChain stack
+    "langchain-core>=1.0.0,<2.0.0",
+    "langchain-text-splitters>=1.0.0,<2.0.0",
+    # Vector store & Retrieval (Qdrant local server via Docker Compose; embedded path for tests)
+    "qdrant-client>=1.12.0,<2.0.0",
+    "rank-bm25>=0.2.2,<1.0.0",
+    # PDF parsing
+    "pymupdf>=2.0.0,<3.0.0",
+    # OpenRouter via OpenAI-compatible client (chat + embeddings)
+    "langchain-openai>=1.0.0,<2.0.0",
+    # Config, CLI, UI, Reliability
+    "pydantic>=2.10.0,<3.0.0",
+    "pydantic-settings>=2.10.0,<3.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+    "tenacity>=9.0.0,<10.0.0",
+    "typer>=0.15.0,<1.0.0",
+    # FastAPI backend (serves the frontend/ static UI)
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "python-multipart>=0.0.9,<1.0.0",
+]
+
+[project.scripts]
+rag-serve = "backend.main:main"
+
+# Optional cross-encoder reranking (USE_RERANK=true, runs locally):
+#   uv sync --extra rerank
+[project.optional-dependencies]
+rerank = [
+    "sentence-transformers>=3.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0,<10.0.0",
+    "ruff>=0.8.0",
+    "httpx>=0.27.0,<1.0.0",
+]
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["src", "."]
+include = ["rag*", "backend*"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI/Typer idioms: Depends()/File()/Option() in parameter defaults are intended.
+"backend/**" = ["B008"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
