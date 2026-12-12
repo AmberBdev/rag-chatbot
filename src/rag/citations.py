@@ -15,6 +15,7 @@ class Citation:
     rel_path: str
     page: int
     snippet: str
+    chunk_id: str = ""
 
 
 def _make_snippet(text: str, max_chars: int = 200) -> str:
@@ -42,6 +43,7 @@ def extract_citations(docs: list[Document], max_snippet_chars: int = 200) -> lis
                 rel_path=rel_path,
                 page=page,
                 snippet=_make_snippet(doc.page_content, max_chars=max_snippet_chars),
+                chunk_id=str(doc.metadata.get("chunk_id", "")),
             )
         )
     return citations

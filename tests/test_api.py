@@ -189,4 +189,4 @@ def test_frontend_is_served_at_root(client: TestClient) -> None:
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
     assert 'id="chat-form"' in resp.text
-    assert 'src="app.js"' in resp.text
+    assert 'src="app.js' in resp.text

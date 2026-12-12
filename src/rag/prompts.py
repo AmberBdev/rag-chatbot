@@ -27,7 +27,10 @@ QA_SYSTEM_PROMPT = (
     f'- Nếu <context> không chứa câu trả lời, chỉ trả lời đúng câu: "{NOT_FOUND_MESSAGE}" '
     f'(hoặc "{NOT_FOUND_MESSAGE_EN}" nếu câu hỏi bằng tiếng Anh) và không giải thích thêm.\n'
     "- {language_instruction}\n"
-    "- Không bịa thông tin. Không cần liệt kê nguồn ở cuối (hệ thống tự thêm).\n\n"
+    "- Không bịa thông tin. Không cần liệt kê nguồn ở cuối (hệ thống tự thêm).\n"
+    "- Trả lời ĐẦY ĐỦ và CHI TIẾT: khai thác mọi ý liên quan trong <context>, giải thích bối cảnh, cơ chế/nguyên nhân, ví dụ và số liệu cụ thể nếu tài liệu có — không trả lời cụt lủn một hai câu khi tài liệu còn nhiều thông tin liên quan.\n"
+    "- Trình bày bằng Markdown có cấu trúc rõ ràng: đoạn mở đầu ngắn, các ý chính dùng tiêu đề nhỏ (##) hoặc danh sách gạch đầu dòng/đánh số, kết thúc bằng đoạn kết luận.\n"
+    "- Độ dài ưu tiên sự đầy đủ: viết dài và sâu chừng nào thông tin trong <context> còn liên quan (thường vài trăm đến hơn một nghìn chữ), không tự cắt ngắn ý cho gọn; chỉ dừng khi đã dùng hết thông tin liên quan.\n\n"
     "NGỮ CẢNH:\n"
     "<context>\n{context}\n</context>"
 )

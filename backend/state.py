@@ -61,6 +61,8 @@ class AppState:
             data["retrieval_mode"] = config.retrieval_mode
         if config.top_k is not None:
             data["top_k"] = config.top_k
+        if config.use_rerank is not None:
+            data["use_rerank"] = config.use_rerank
         return Settings(**data)
 
     # --- bot / component cache ----------------------------------------------
@@ -80,6 +82,7 @@ class AppState:
                 _hash(settings.qdrant_key),
                 str((config.retrieval_mode if config else None) or settings.retrieval_mode),
                 str(config.top_k if config and config.top_k is not None else settings.top_k),
+                str(settings.use_rerank),
                 str((config.source_filter if config else None) or ""),
                 str(settings.state_dir),
             ]

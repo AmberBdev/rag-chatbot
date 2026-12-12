@@ -15,6 +15,7 @@ class ChatConfigIn(BaseModel):
     openrouter_embedding_model: str | None = Field(default=None, min_length=1)
     retrieval_mode: Literal["hybrid", "semantic", "keyword"] | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
+    use_rerank: bool | None = None
     source_filter: str | None = None
 
 
@@ -29,6 +30,7 @@ class CitationOut(BaseModel):
     rel_path: str
     page: int
     snippet: str
+    chunk_id: str = ""
 
 
 class ChatResponseOut(BaseModel):
@@ -75,6 +77,8 @@ class ConfigOut(BaseModel):
     embedding_model: str
     retrieval_mode: str
     top_k: int
+    use_rerank: bool = False
+    rerank_model: str = ""
     has_api_key: bool
     max_history_turns: int
     max_upload_mb: int
@@ -92,6 +96,17 @@ class StatusOut(BaseModel):
     chunk_count: int
     files: list[str] = []
     embedding_model: str
+
+
+class DocumentPreviewOut(BaseModel):
+    """One cited page rendered for the citation preview popup."""
+
+    source: str
+    rel_path: str
+    page: int
+    format: str
+    html: str
+    highlighted: bool
 
 
 class IngestRequestIn(BaseModel):

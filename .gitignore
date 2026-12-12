@@ -11,6 +11,7 @@ __pycache__/
 build/
 dist/
 node_modules/
+*.log
 
 # Local data (Qdrant local via Docker: vectors in data/qdrant_storage/;
 # embedded path for tests/offline: data/qdrant/; only auxiliary state is local)

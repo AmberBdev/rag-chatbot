@@ -28,6 +28,8 @@ def get_config(state: AppState = Depends(get_state)) -> ConfigOut:
         embedding_model=s.openrouter_embedding_model,
         retrieval_mode=s.retrieval_mode,
         top_k=s.top_k,
+        use_rerank=s.use_rerank,
+        rerank_model=s.rerank_model,
         # Boolean only — the secret itself is never exposed to the frontend.
         has_api_key=bool(s.openrouter_key),
         max_history_turns=s.max_history_turns,

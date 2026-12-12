@@ -3,72 +3,116 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Chatbot hỏi đáp tài liệu PDF với trích dẫn nguồn theo trang" />
   <title>RAG PDF Chatbot</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
   <div class="layout">
     <aside class="sidebar">
-      <h1>📚 RAG PDF Chatbot</h1>
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/></svg>
+        </div>
+        <div class="brand-text">
+          <h1>RAG PDF Chatbot</h1>
+          <p>Trợ lý hỏi đáp tài liệu</p>
+        </div>
+      </div>
 
       <section>
-        <div class="section-title">💬 Cuộc trò chuyện</div>
-        <button id="new-conversation-btn" class="primary block" type="button">➕ Cuộc trò chuyện mới</button>
+        <div class="section-title">
+          <span class="icon-chip chip-violet" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+          Cuộc trò chuyện
+        </div>
+        <button id="new-conversation-btn" class="primary block" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          Cuộc trò chuyện mới
+        </button>
         <div id="conversation-list" class="conversation-list"></div>
         <div class="row">
           <input id="rename-input" type="text" placeholder="Tên mới cho cuộc trò chuyện đang mở" />
-          <button id="rename-btn" type="button">✏️ Đổi tên</button>
+          <button id="rename-btn" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+            Đổi tên
+          </button>
         </div>
-        <p id="memory-counter" class="muted">🧠 Bộ nhớ hội thoại: đang nhớ 0/5 lượt</p>
-        <button id="clear-messages-btn" class="block" type="button">🧹 Xóa tin nhắn hội thoại này</button>
+        <p class="memory">
+          <span class="icon-chip chip-pink" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/><path d="M19 15l.7 2.1L22 18l-2.3.9L19 21l-.7-2.1L16 18l2.3-.9z"/></svg></span>
+          <span id="memory-counter">Bộ nhớ hội thoại: đang nhớ 0/5 lượt</span>
+        </p>
+        <button id="clear-messages-btn" class="block" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg>
+          Xóa tin nhắn hội thoại này
+        </button>
       </section>
 
-      <hr />
+      <details class="config-details">
+        <summary class="section-title">
+          <span class="icon-chip chip-blue" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="7" cy="18" r="2" fill="currentColor" stroke="none"/></svg></span>
+          <span class="section-title-text">Cấu hình OpenRouter</span>
+          <svg class="icon chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="config-body">
+          <label for="api-key-input">OPENROUTER_API_KEY</label>
+          <input id="api-key-input" type="password" autocomplete="off"
+                 placeholder="Để trống để dùng key trong .env" />
+          <label for="llm-model-input">LLM Model</label>
+          <input id="llm-model-input" type="text" />
+          <label for="embedding-model-input">Embedding Model</label>
+          <input id="embedding-model-input" type="text" />
+          <label for="retrieval-select">Kiểu truy xuất</label>
+          <select id="retrieval-select">
+            <option value="hybrid">Hybrid (semantic + từ khóa)</option>
+            <option value="semantic">Semantic (ngữ nghĩa)</option>
+            <option value="keyword">Keyword (BM25)</option>
+          </select>
+          <label class="toggle-row" for="rerank-toggle">
+            <input id="rerank-toggle" type="checkbox" />
+            <span>Bật reranker (Cross-Encoder)</span>
+          </label>
+          <p class="field-hint">Chấm điểm lại các đoạn theo độ liên quan trực tiếp với câu hỏi trước khi trả lời.</p>
+          <label for="topk-range">Top K chunks: <span id="topk-value" class="topk-value">5</span></label>
+          <input id="topk-range" type="range" min="1" max="15" value="5" />
+          <label for="source-filter">Lọc theo tài liệu</label>
+          <select id="source-filter">
+            <option value="">(Tất cả tài liệu)</option>
+          </select>
+        </div>
+      </details>
 
       <section>
-        <div class="section-title">⚙️ Cấu hình OpenRouter</div>
-        <label for="api-key-input">OPENROUTER_API_KEY</label>
-        <input id="api-key-input" type="password" autocomplete="off"
-               placeholder="Để trống để dùng key trong .env" />
-        <label for="llm-model-input">LLM Model</label>
-        <input id="llm-model-input" type="text" />
-        <label for="embedding-model-input">Embedding Model</label>
-        <input id="embedding-model-input" type="text" />
-        <label for="retrieval-select">Kiểu truy xuất</label>
-        <select id="retrieval-select">
-          <option value="hybrid">hybrid</option>
-          <option value="semantic">semantic</option>
-          <option value="keyword">keyword</option>
-        </select>
-        <label for="topk-range">Top K chunks: <span id="topk-value">5</span></label>
-        <input id="topk-range" type="range" min="1" max="15" value="5" />
-        <label for="source-filter">Lọc theo tài liệu</label>
-        <select id="source-filter">
-          <option value="">(Tất cả tài liệu)</option>
-        </select>
-      </section>
-
-      <hr />
-
-      <section>
-        <div class="section-title">📊 Trạng thái</div>
-        <p id="status-info" class="muted">Đang tải trạng thái…</p>
+        <div class="section-title">
+          <span class="icon-chip chip-green" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 20v-6M12 20V7M17 20v-9"/></svg></span>
+          Trạng thái
+        </div>
+        <div id="status-info" class="status-info">Đang tải trạng thái…</div>
         <p id="status-warning" class="warning" hidden>
           Collection này chưa được index. Hãy nhấn nút <strong>Index tài liệu</strong> bên dưới.
         </p>
       </section>
 
-      <hr />
-
       <section>
-        <div class="section-title">📄 Quản lý PDF</div>
+        <div class="section-title">
+          <span class="icon-chip chip-amber" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h4"/></svg></span>
+          Quản lý PDF
+        </div>
         <label for="file-input">Upload PDF (nhiều file)</label>
-        <input id="file-input" type="file" accept="application/pdf" multiple />
-        <button id="upload-btn" class="block" type="button">Tải lên</button>
+        <input id="file-input" class="file-input" type="file" accept="application/pdf" multiple />
+        <button id="upload-btn" class="block" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/></svg>
+          Tải lên
+        </button>
         <div id="upload-result" class="muted"></div>
         <div class="row">
-          <button id="index-btn" type="button">Index tài liệu</button>
-          <button id="reset-index-btn" type="button">Reset &amp; Index</button>
+          <button id="index-btn" class="btn-index" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+            Index tài liệu
+          </button>
+          <button id="reset-index-btn" class="btn-danger-ghost" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Reset &amp; Index
+          </button>
         </div>
         <progress id="ingest-progress" value="0" max="1" hidden></progress>
         <p id="ingest-status" class="muted"></p>
@@ -76,18 +120,66 @@
     </aside>
 
     <main class="main">
-      <header>
-        <h2 id="active-title">💬 Cuộc trò chuyện mới</h2>
+      <header class="chat-header">
+        <span class="icon-chip chip-violet header-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+        <div class="header-text">
+          <h2 id="active-title">Cuộc trò chuyện mới</h2>
+          <p class="header-sub">Hỏi đáp dựa trên tài liệu của bạn · trích dẫn theo từng trang</p>
+        </div>
       </header>
-      <div id="messages" class="messages"></div>
+
+      <div class="messages-wrap">
+        <div id="messages" class="messages"></div>
+        <div id="empty-state" class="empty-state">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/></svg>
+          </div>
+          <h3>Hỏi bất cứ điều gì từ tài liệu</h3>
+          <p>Đặt câu hỏi bằng tiếng Việt hoặc tiếng Anh — câu trả lời luôn kèm nguồn trích dẫn theo file và số trang.</p>
+          <div class="suggestions">
+            <button type="button" class="suggestion-btn" data-question="Cơ chế tác dụng của kháng sinh là gì?">
+              <svg class="icon icon-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/></svg>
+              Cơ chế tác dụng của kháng sinh?
+            </button>
+            <button type="button" class="suggestion-btn" data-question="Phổ kháng khuẩn là gì?">
+              <svg class="icon icon-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+              Phổ kháng khuẩn là gì?
+            </button>
+            <button type="button" class="suggestion-btn" data-question="Viêm phổi cộng đồng điều trị bằng kháng sinh nào?">
+              <svg class="icon icon-green" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              Điều trị viêm phổi cộng đồng?
+            </button>
+          </div>
+        </div>
+      </div>
+
       <form id="chat-form" class="chat-form">
         <input id="chat-input" type="text" autocomplete="off"
                placeholder="Nhập câu hỏi về tài liệu PDF…" />
-        <button id="send-btn" class="primary" type="submit">Gửi</button>
+        <button id="send-btn" class="primary send-btn" type="submit">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
+          <span>Gửi</span>
+        </button>
       </form>
     </main>
   </div>
 
-  <script src="app.js"></script>
+  <div id="citation-modal" class="citation-modal" hidden role="dialog" aria-modal="true" aria-labelledby="citation-modal-title">
+    <div class="citation-dialog">
+      <div class="citation-dialog-header">
+        <span class="icon-chip chip-amber" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h4"/></svg></span>
+        <div class="citation-dialog-titles">
+          <h3 id="citation-modal-title">Tài liệu</h3>
+          <p id="citation-modal-subtitle"></p>
+        </div>
+        <button id="citation-close-btn" class="icon-btn citation-close" type="button" aria-label="Đóng bản xem trước">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="citation-modal-body" class="citation-dialog-body md-preview"></div>
+    </div>
+  </div>
+
+  <script src="app.js?v=6"></script>
 </body>
 </html>
