@@ -84,37 +84,147 @@ Hệ thống chatbot hỏi–đáp dựa trên nội dung tài liệu PDF theo k
 
 ---
 
-## 🚀 Cài đặt nhanh
+## 🚀 Từ clone đến chạy được dự án
 
-Yêu cầu: **Python 3.11+**, [**uv**](https://docs.astral.sh/uv/getting-started/installation/) và **Docker + Docker Compose** (để chạy Qdrant local). Dependencies được khai báo trong `pyproject.toml` và khóa phiên bản trong `uv.lock`; `uv` tự tạo môi trường ảo `.venv` — không cần `pip`/`venv` thủ công.
+Làm đúng thứ tự các bước dưới đây trên một máy sạch là chạy được toàn bộ hệ thống: Qdrant local (Docker), semantic chunking, hybrid search (dense + BM25) kèm reranker, và web UI. Các mục *Cấu hình OpenRouter*, *Hướng dẫn sử dụng* phía dưới giải thích sâu hơn từng phần.
+
+### Bước 0 — Chuẩn bị công cụ và API key
+
+Cần có:
+
+- **Git**
+- **Python 3.11+** và [**uv**](https://docs.astral.sh/uv/getting-started/installation/) — uv tự tạo môi trường ảo `.venv` từ `pyproject.toml`, không cần `pip`/`venv` thủ công
+- **Docker + Docker Compose v2** — để chạy Qdrant local ở cổng 6333
+- **OpenRouter API key** — tạo tại [openrouter.ai](https://openrouter.ai) (Settings → Keys, dạng `sk-or-v1-...`); đây là key duy nhất bắt buộc, dùng cho cả LLM lẫn embedding
 
 ```bash
-# 1. Clone repository
-git clone <url-repo-cua-ban>
+git --version
+uv --version
+docker --version && docker compose version
+```
+
+### Bước 1 — Clone đúng nhánh và cài dependencies
+
+```bash
+# LƯU Ý: code hoàn chỉnh (FastAPI backend + frontend + Qdrant) nằm ở nhánh
+# feat/fastapi-qdrant-backend của fork — phải clone/checkout đúng nhánh này.
+git clone -b feat/fastapi-qdrant-backend https://github.com/hoangtung386/rag-chatbot.git
 cd rag-chatbot
 
-# 2. Cài đặt uv (Linux/macOS) — bỏ qua nếu đã có
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# 3. Tạo môi trường ảo .venv và cài đặt dependencies (gồm dev: pytest, ruff)
-uv sync
-
-# 4. Tạo file cấu hình từ mẫu
-cp .env.example .env
-
-# 5. Chạy Qdrant local (mặc định QDRANT_URL=http://localhost:6333 trong .env)
-docker compose up -d
-curl http://localhost:6333/healthz   # {"status":"ok"} — dashboard: http://localhost:6333/dashboard
-```
-
-> Dữ liệu vector persist tại `./data/qdrant_storage/` (đã đưa vào `.gitignore`); `docker compose down` chỉ dừng server, không xoá dữ liệu. Không dùng Docker? Chạy server Qdrant bằng binary/container khác lắng nghe ở `localhost:6333`, hoặc đặt `QDRANT_PATH=data/qdrant` trong `.env` để dùng Qdrant embedded không cần server (chủ yếu cho tests/dev offline — giá trị này được ưu tiên hơn `QDRANT_URL`).
-
-Từ đây dùng `uv run ...` để chạy trong môi trường ảo (không cần activate):
-
-*(Tùy chọn)* Nếu muốn bật Cross-Encoder Rerank (`USE_RERANK=true`, chạy cục bộ):
-```bash
+# Cài dependencies (+ extra rerank để bật Cross-Encoder reranker; tải torch khá nặng ở lần đầu)
 uv sync --extra rerank
+uv run python --version
 ```
+
+> Nếu không muốn dùng reranker, thay bằng `uv sync` và đặt `USE_RERANK=false` ở Bước 2 — hệ thống vẫn chạy đủ hybrid search, chỉ thiếu bước chấm điểm lại bằng cross-encoder.
+
+### Bước 2 — Tạo `.env` và điền API key
+
+```bash
+cp .env.example .env
+```
+
+Mở file `.env` và điền/đối chiếu các trường bắt buộc sau (các biến RAG còn lại giữ nguyên mặc định trong mẫu):
+
+| Biến | Giá trị | Ghi chú |
+|---|---|---|
+| `OPENROUTER_API_KEY` | `sk-or-v1-...` của bạn | **Bắt buộc** — thiếu nó, mọi lệnh ingest/hỏi đáp đều lỗi |
+| `QDRANT_URL` | `http://localhost:6333` | Giữ nguyên cho Qdrant local bằng Docker (Bước 3). Để trống `QDRANT_PATH` — nếu điền path thì app dùng Qdrant embedded và bỏ qua URL này |
+| `OPENROUTER_LLM_MODEL` | `anthropic/claude-haiku-5.5` | Model chat mặc định trong mẫu; đổi slug tùy ý, không cần sửa code |
+| `OPENROUTER_EMBEDDING_MODEL` + `EMBEDDING_DIMENSIONS` | `openai/text-embedding-3-small` + `1536` | Phải khớp nhau. Đổi model embedding = đổi collection Qdrant = phải ingest lại từ đầu (xem Bước 4) |
+| `USE_RERANK` | `true` | Chỉ khi đã cài `--extra rerank` ở Bước 1. Giữ nguyên `RERANK_MODEL=BAAI/bge-reranker-v2-m3` |
+| `MAX_OUTPUT_TOKENS` | `8192` | Trần độ dài câu trả lời (đã gồm chỉ dẫn trả lời dài trong prompt) |
+
+Lý do chọn các model mặc định được trình bày ở mục *Cấu hình OpenRouter* bên dưới. File `.env` đã nằm trong `.gitignore` — tuyệt đối không commit API key.
+
+### Bước 3 — Chạy Qdrant local bằng Docker
+
+```bash
+docker compose up -d
+docker compose ps                                              # qdrant phải ở trạng thái Up
+curl http://localhost:6333/healthz                             # kỳ vọng: healthz check passed
+```
+
+- `docker-compose.yml` ở thư mục gốc định nghĩa service `qdrant/qdrant`: REST + dashboard ở cổng **6333**, gRPC ở 6334, dữ liệu persist tại `./data/qdrant_storage/` (đã gitignore).
+- Dashboard trực quan: **http://localhost:6333/dashboard** — xem được collections/points sau khi ingest.
+- Dừng Qdrant: `docker compose down` (dữ liệu vẫn còn trong `data/qdrant_storage/`).
+- Không dùng Docker vẫn được: chạy server Qdrant bằng binary khác lắng nghe `localhost:6333`, hoặc đặt `QDRANT_PATH=data/qdrant` trong `.env` để dùng Qdrant embedded nhúng trong tiến trình (chủ yếu cho test/offline).
+
+### Bước 4 — Đưa tài liệu vào và build vector database
+
+Repo clone về **chưa có thư mục `data/`** (nội dung tài liệu và dữ liệu vector đều nằm trong `.gitignore`). Tạo thư mục và copy tài liệu vào — hỗ trợ quét đệ quy thư mục con, gồm file **PDF** và **Markdown** (Markdown do OCR sinh ra với heading `## Trang <n>` được giữ nguyên số trang để trích dẫn chính xác):
+
+```bash
+mkdir -p data
+cp /đường/dẫn/tới/file.pdf data/        # hoặc nhiều file/thư mục con tùy ý
+# (máy đã có sẵn dữ liệu ở data/ thì bỏ qua bước copy này)
+```
+
+Xây dựng vector database (semantic chunking → embedding → Qdrant + BM25) — chạy **sau khi Qdrant đã lên** ở Bước 3:
+
+```bash
+uv run python -m backend.cli ingest
+uv run python -m backend.cli status     # kỳ vọng: Indexed: Có, Files/Pages/Chunks > 0, BM25 ready: Có
+```
+
+- Lần đầu ingest một corpus lớn tốn thời gian thật (semantic chunking phải embed từng câu để tìm điểm ngắt, rồi embed từng chunk) và một khoản phí embedding nhỏ (mẫu mặc định $0.02/1M token; corpus ~15 MB hết khoảng vài chục cent). Theo dõi tiến độ theo từng file trong terminal.
+- Thêm `--reset` (`uv run python -m backend.cli ingest --reset`) khi cần build lại từ đầu: đổi embedding model, đổi `CHUNKING_STRATEGY`/`SEMANTIC_*`, hoặc chuyển backend Qdrant (ví dụ từ embedded `QDRANT_PATH` sang Docker) — vì manifest cũ sẽ khiến các file đã index bị bỏ qua oan.
+- Các lần ingest sau là **tăng dần**: chỉ xử lý file mới/thay đổi, tự xóa vector của file đã bị gỡ khỏi thư mục.
+
+### Bước 5 — Chạy web UI và test thử
+
+```bash
+uv run rag-serve
+```
+
+Mở trình duyệt tại **http://127.0.0.1:8000** (API + tài liệu Swagger tại `/docs`). Kiểm tra nhanh:
+
+1. Gửi một câu hỏi có trong tài liệu — câu trả lời in ra liên tục theo kiểu streaming, kết thúc sẽ được render từ Markdown thành bản xem đẹp kèm mục **Nguồn trích dẫn**.
+2. Bấm vào một tên file trong nguồn trích dẫn — popup mở bản xem trước Markdown của trang đó, đoạn được trích bôi vàng và tự cuộn tới vị trí.
+3. Mở panel **Cấu hình OpenRouter** ở sidebar — toggle *Bật reranker (Cross-Encoder)* đang bật theo `.env`; thử tắt/bật, đổi retrieval mode (`hybrid`/`semantic`/`keyword`), Top K, lọc theo tài liệu.
+4. Câu hỏi đầu tiên sau khi khởi động server có thể chậm ~30 giây vì reranker nạp model `BAAI/bge-reranker-v2-m3` vào RAM (lần đầu còn tải model ~2 GB từ HuggingFace) — các câu sau nhanh bình thường.
+
+Thay cho web UI, dùng CLI trực tiếp (cùng core):
+
+```bash
+uv run python -m backend.cli status                 # trạng thái collection/index
+uv run python -m backend.cli ask "WAFFLED khai thác lỗ hổng gì để vượt qua WAF?"
+uv run python -m backend.cli chat                   # hội thoại nhiều lượt, nhớ 5 lượt gần nhất
+```
+
+Dừng: `Ctrl+C` ở terminal chạy `rag-serve`; `docker compose down` để dừng Qdrant.
+
+### Bước 6 (tuỳ chọn) — Chạy kiểm thử
+
+```bash
+uv sync            # đảm bảo nhóm dev (pytest, ruff) đã cài
+uv run pytest      # unit/integration/API tests — chạy offline, không cần API key
+uv run ruff check .
+```
+
+### Xử lý lỗi thường gặp
+
+| Triệu chứng | Nguyên nhân & cách khắc phục |
+|---|---|
+| `Thiếu OPENROUTER_API_KEY trong file .env` | Chưa điền key ở Bước 2 — điền vào `.env` rồi chạy lại (không cần build lại) |
+| Không kết nối được Qdrant / kiểm tra collection thất bại | Qdrant chưa chạy — `docker compose up -d`, kiểm tra `curl http://localhost:6333/healthz`; nếu cổng 6333 bị chiếm dụng, đổi port trong `docker-compose.yml` và sửa `QDRANT_URL` tương ứng |
+| `status` báo *Indexed: Chưa* dù trước đây đã ingest | Đang đọc nhầm backend Qdrant (ví dụ manifest cũ của `QDRANT_PATH` embedded trong khi `.env` trỏ Docker ở `QDRANT_URL`) — chạy `uv run python -m backend.cli ingest --reset` một lần |
+| Đổi embedding model mà tìm kiếm rỗng/lạ | Mỗi model có collection riêng; đổi model hoặc `EMBEDDING_DIMENSIONS` không khớp đều phải `ingest --reset` |
+| Log cảnh báo chưa cài `sentence-transformers`, reranker không chạy | Chạy `uv sync --extra rerank`, đặt `USE_RERANK=true`, khởi động lại server |
+| Câu trả lời trống nhưng vẫn có trích dẫn | Model LLM trong `.env` không hợp với prompt dài (một số model free trả rỗng) — thử `OPENROUTER_LLM_MODEL=anthropic/claude-haiku-5.5` |
+| Web không mở được ở cổng 8000 | Cổng 8000 bị tiến trình khác chiếm — đổi `API_PORT` trong `.env` rồi chạy lại `uv run rag-serve` |
+| PDF scan/ảnh không có chữ bị bỏ qua | Hệ thống cảnh báo các trang nghi scan và bỏ qua file hỏng/có mật khẩu mà không dừng pipeline; cần OCR trước (repo có `ocr_service/` cho việc này) |
+
+### Quy trình hằng ngày và cập nhật code
+
+```bash
+cd rag-chatbot
+git pull                                  # vẫn ở nhánh feat/fastapi-qdrant-backend
+docker compose up -d                      # Qdrant local
+uv run rag-serve                          # web ở http://127.0.0.1:8000
+```
+
+Khi code thay đổi dependencies: chạy lại `uv sync --extra rerank`. Khi đổi embedding model/chunking strategy: chạy lại `uv run python -m backend.cli ingest --reset`. Vector và file state nằm ở `data/qdrant_storage/` + `data/state/` (đều gitignore), không bị `git pull` đụng tới.
 
 ---
 
