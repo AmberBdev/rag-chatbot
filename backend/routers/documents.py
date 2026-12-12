@@ -12,10 +12,11 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
 from backend.deps import get_state
-from backend.schemas import IngestionStatsOut, IngestRequestIn
+from backend.schemas import DocumentPreviewOut, IngestionStatsOut, IngestRequestIn
 from backend.sse import format_sse
 from backend.state import AppState
 from rag.ingestion import IngestionStats, ingest_pdfs
+from rag.preview import build_preview
 from rag.providers import ProviderError
 from rag.qdrant_store import VectorStoreError, VectorStoreNotReadyError
 
@@ -26,6 +27,26 @@ router = APIRouter(prefix="/api/documents", tags=["documents"])
 
 def _is_valid_pdf_bytes(data: bytes) -> bool:
     return data.startswith(b"%PDF-")
+
+
+@router.get("/preview", response_model=DocumentPreviewOut)
+def document_preview(
+    rel_path: str,
+    page: int = 1,
+    chunk_id: str | None = None,
+    snippet: str | None = None,
+    state: AppState = Depends(get_state),
+) -> DocumentPreviewOut:
+    """Render one cited page as HTML with the cited chunk highlighted."""
+    try:
+        data = build_preview(
+            state.settings, rel_path, page, chunk_id=chunk_id, snippet=snippet
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DocumentPreviewOut(**data)
 
 
 @router.post("/upload")

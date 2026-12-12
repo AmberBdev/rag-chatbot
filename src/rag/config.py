@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     use_rerank: bool = False
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
-    max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    max_output_tokens: int = Field(default=8192, ge=64, le=8192)
     max_history_turns: int = Field(default=5, ge=1, le=50)
     max_history_tokens: int = Field(default=2000, ge=200, le=32000)
     embedding_batch_size: int = Field(default=64, ge=1, le=1024)

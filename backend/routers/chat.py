@@ -43,7 +43,7 @@ def _to_out(conversation_id: str, response: RAGResponse) -> ChatResponseOut:
         conversation_id=conversation_id,
         answer=response.answer,
         citations=[
-            CitationOut(source=c.source, rel_path=c.rel_path, page=c.page, snippet=c.snippet)
+            CitationOut(source=c.source, rel_path=c.rel_path, page=c.page, snippet=c.snippet, chunk_id=c.chunk_id)
             for c in response.citations
         ],
         standalone_question=response.standalone_question,
@@ -54,7 +54,13 @@ def _to_out(conversation_id: str, response: RAGResponse) -> ChatResponseOut:
 
 def _persist(state: AppState, conversation_id: str, question: str, response: RAGResponse) -> None:
     citations = [
-        {"source": c.source, "rel_path": c.rel_path, "page": c.page, "snippet": c.snippet}
+        {
+            "source": c.source,
+            "rel_path": c.rel_path,
+            "page": c.page,
+            "snippet": c.snippet,
+            "chunk_id": c.chunk_id,
+        }
         for c in response.citations
     ]
     with state.lock:
