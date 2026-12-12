@@ -1,4 +1,4 @@
-"""Hybrid retrieval combining Chroma semantic search and Vietnamese-aware BM25 with RRF."""
+"""Hybrid retrieval combining Qdrant semantic search and Vietnamese-aware BM25 with RRF."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from rank_bm25 import BM25Plus
 from rag.config import Settings
 from rag.ingestion import load_bm25_documents, save_bm25_documents
 from rag.providers import embedding_id
+from rag.qdrant_store import QdrantStore, open_qdrant_store
 from rag.utils import normalize_nfc, strip_accents
-from rag.vectorstore import get_all_documents, open_vectorstore
 
 logger = logging.getLogger("rag.retriever")
 
@@ -133,10 +133,9 @@ class HybridRetriever(BaseRetriever):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    semantic_retriever: BaseRetriever
     keyword_retriever: BaseRetriever
-    vectorstore: Any = None
-    chroma_filter: dict[str, Any] | None = None
+    vector_store: QdrantStore | None = None
+    source_filter: str | None = None
     retrieval_mode: Literal["hybrid", "semantic", "keyword"] = "hybrid"
     semantic_weight: float = 0.6
     keyword_weight: float = 0.4
@@ -150,55 +149,46 @@ class HybridRetriever(BaseRetriever):
     _cross_encoder: Any = PrivateAttr(default=None)
 
     def _semantic_search_with_gate(self, query: str) -> tuple[bool, list[Document]]:
-        """Run semantic search with a single query embedding, applying min_relevance_score gate."""
-        embeddings = getattr(self.vectorstore, "embeddings", None) if self.vectorstore is not None else None
-        if self.vectorstore is None or embeddings is None:
-            return True, self.semantic_retriever.invoke(query)
+        """Run Qdrant semantic search with one query embedding + min_relevance_score gate."""
+        if self.vector_store is None:
+            logger.warning("HybridRetriever chưa có QdrantStore; bỏ qua semantic search.")
+            return True, []
 
-        try:
-            query_vec = embeddings.embed_query(query)
-            filter_kwargs: dict[str, Any] = {}
-            if self.chroma_filter:
-                filter_kwargs["filter"] = self.chroma_filter
+        query_vec = self.vector_store.embeddings.embed_query(query)
 
-            if self.min_relevance_score > 0.0:
-                score_k = 1 if self.use_mmr else self.candidate_k
-                raw_scored = self.vectorstore.similarity_search_by_vector_with_relevance_scores(
-                    query_vec,
-                    k=score_k,
-                    **filter_kwargs,
+        if self.min_relevance_score > 0.0:
+            score_k = 1 if self.use_mmr else self.candidate_k
+            raw_scored = self.vector_store.search_with_scores(
+                query_vec, score_k, source_filter=self.source_filter
+            )
+            if not raw_scored:
+                return False, []
+            top_score = raw_scored[0][1]
+            if top_score < self.min_relevance_score:
+                logger.info(
+                    "Relevance gate blocked query (top_score=%.3f < threshold=%.3f).",
+                    top_score,
+                    self.min_relevance_score,
                 )
-                if not raw_scored:
-                    return False, []
-                relevance_fn = self.vectorstore._select_relevance_score_fn()
-                top_score = float(relevance_fn(raw_scored[0][1]))
-                if top_score < self.min_relevance_score:
-                    logger.info(
-                        "Relevance gate blocked query (top_score=%.3f < threshold=%.3f).",
-                        top_score,
-                        self.min_relevance_score,
-                    )
-                    return False, []
-                if not self.use_mmr:
-                    return True, [doc for doc, _ in raw_scored]
+                return False, []
+            if not self.use_mmr:
+                return True, [doc for doc, _ in raw_scored]
 
-            if self.use_mmr:
-                docs = self.vectorstore.max_marginal_relevance_search_by_vector(
-                    query_vec,
-                    k=self.candidate_k,
-                    fetch_k=max(20, self.candidate_k * 2),
-                    **filter_kwargs,
+        if self.use_mmr:
+            docs = self.vector_store.mmr_search(
+                query_vec,
+                k=self.candidate_k,
+                fetch_k=max(20, self.candidate_k * 2),
+                source_filter=self.source_filter,
+            )
+        else:
+            docs = [
+                doc
+                for doc, _ in self.vector_store.search_with_scores(
+                    query_vec, self.candidate_k, source_filter=self.source_filter
                 )
-            else:
-                docs = self.vectorstore.similarity_search_by_vector(
-                    query_vec,
-                    k=self.candidate_k,
-                    **filter_kwargs,
-                )
-            return True, docs
-        except Exception as exc:
-            logger.warning("Lỗi tối ưu vector search (%s); fallback sang semantic_retriever.", exc)
-            return True, self.semantic_retriever.invoke(query)
+            ]
+        return True, docs
 
     def _rerank(self, query: str, docs: list[Document]) -> list[Document]:
         if not docs or not self.use_rerank:
@@ -258,37 +248,17 @@ def build_retriever(
     top_k: int | None = None,
     source_filter: str | None = None,
 ) -> HybridRetriever:
-    """Build a ready-to-use HybridRetriever backed by Chroma + BM25."""
+    """Build a ready-to-use HybridRetriever backed by Qdrant + BM25."""
     cid = collection_id or embedding_id(settings)
     mode = retrieval_mode or settings.retrieval_mode
     k = top_k or settings.top_k
     candidate_k = max(10, k * 2, 20 if settings.use_rerank else 10)
 
-    store = open_vectorstore(settings, embeddings=embeddings, collection_id=cid, must_exist=True)
-
-    search_kwargs: dict[str, Any] = {"k": candidate_k}
-    if settings.use_mmr:
-        search_kwargs["fetch_k"] = max(20, candidate_k * 2)
-    chroma_filter: dict[str, Any] | None = None
-    if source_filter:
-        # Try matching rel_path or source or topic via Chroma $or filter.
-        chroma_filter = {
-            "$or": [
-                {"source": source_filter},
-                {"rel_path": source_filter},
-                {"topic": source_filter},
-            ]
-        }
-        search_kwargs["filter"] = chroma_filter
-
-    semantic_retriever = store.as_retriever(
-        search_type="mmr" if settings.use_mmr else "similarity",
-        search_kwargs=search_kwargs,
-    )
+    store = open_qdrant_store(settings, embeddings=embeddings, collection_id=cid, must_exist=True)
 
     bm25_docs = load_bm25_documents(settings, cid)
     if not bm25_docs:
-        bm25_docs = get_all_documents(store)
+        bm25_docs = store.scroll_all_documents()
         if bm25_docs:
             save_bm25_documents(bm25_docs, settings, cid)
 
@@ -299,10 +269,9 @@ def build_retriever(
     )
 
     return HybridRetriever(
-        semantic_retriever=semantic_retriever,
         keyword_retriever=keyword_retriever,
-        vectorstore=store,
-        chroma_filter=chroma_filter,
+        vector_store=store,
+        source_filter=source_filter,
         retrieval_mode=mode,
         semantic_weight=settings.semantic_weight,
         keyword_weight=settings.keyword_weight,

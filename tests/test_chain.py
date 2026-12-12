@@ -13,7 +13,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatResult
 
 from rag.chain import RAGChatbot
-from rag.citations import extract_citations, format_citations_markdown, format_context
+from rag.citations import extract_citations, format_context
 from rag.config import Settings
 from rag.ingestion import ingest_pdfs
 from rag.memory import MemoryStore, SlidingWindowChatHistory
@@ -93,9 +93,6 @@ def test_citations_deduplication_and_snippet_limit() -> None:
     assert len(cits[0].snippet) <= 200
     assert cits[1].source == "b.pdf" and cits[1].page == 5
 
-    md = format_citations_markdown(cits)
-    assert "[a.pdf – trang 2]" in md
-    assert "[b.pdf – trang 5]" in md
     ctx = format_context(docs)
     assert "[a.pdf, trang 2]" in ctx
 
@@ -107,9 +104,9 @@ def test_rag_chain_integration_7_turns_memory_eviction_and_citations(tmp_path: P
 
     settings = Settings(
         _env_file=None,
-        mode="local",
         pdf_dir=pdf_dir,
-        vectorstore_dir=vs_dir,
+        state_dir=vs_dir / "state",
+        qdrant_path=vs_dir / "qdrant",
         max_history_turns=5,
         top_k=3,
         min_relevance_score=0.0,
@@ -159,9 +156,9 @@ def test_rag_chain_out_of_scope_refusal_and_streaming(tmp_path: Path) -> None:
 
     settings = Settings(
         _env_file=None,
-        mode="local",
         pdf_dir=pdf_dir,
-        vectorstore_dir=vs_dir,
+        state_dir=vs_dir / "state",
+        qdrant_path=vs_dir / "qdrant",
         max_retries=0,
     )
     fake_emb = FakeEmbeddings(size=32)

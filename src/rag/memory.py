@@ -108,16 +108,8 @@ class MemoryStore:
         if session_id in self._sessions:
             self._sessions[session_id].clear()
 
-    def clear_all(self) -> None:
-        """Clear all sessions."""
-        self._sessions.clear()
-
     def turn_count(self, session_id: str) -> int:
         """Return number of remembered turns for a session."""
         if session_id not in self._sessions:
             return 0
         return self._sessions[session_id].turn_count
-
-    def list_sessions(self) -> list[str]:
-        """Return active session IDs."""
-        return sorted(self._sessions.keys())

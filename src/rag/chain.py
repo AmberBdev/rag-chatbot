@@ -7,7 +7,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterator, Literal
 
-from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -77,7 +76,6 @@ class RAGResponse:
     answer: str
     citations: list[Citation] = field(default_factory=list)
     standalone_question: str = ""
-    retrieved_docs: list[Document] = field(default_factory=list)
     turn_count: int = 0
     max_turns: int = 5
 
@@ -92,7 +90,7 @@ class StreamEvent:
 
 
 class RAGChatbot:
-    """High-level conversational RAG chatbot supporting API and Local modes."""
+    """High-level conversational RAG chatbot powered by OpenRouter models."""
 
     def __init__(
         self,
@@ -104,14 +102,13 @@ class RAGChatbot:
         memory_store: MemoryStore | None = None,
         retrieval_mode: Literal["hybrid", "semantic", "keyword"] | None = None,
         source_filter: str | None = None,
-        check_local: bool = False,
     ) -> None:
         self.settings = settings
-        self.llm = llm if llm is not None else get_llm(settings, check_local=check_local)
+        self.llm = llm if llm is not None else get_llm(settings)
         if retriever is not None:
             self.retriever = retriever
         else:
-            emb = embeddings if embeddings is not None else get_embeddings(settings, check_local=check_local)
+            emb = embeddings if embeddings is not None else get_embeddings(settings)
             self.retriever = build_retriever(
                 settings,
                 embeddings=emb,
@@ -178,7 +175,6 @@ class RAGChatbot:
                 answer=not_found,
                 citations=[],
                 standalone_question=standalone_q,
-                retrieved_docs=[],
                 turn_count=history_obj.turn_count,
                 max_turns=self.settings.max_history_turns,
             )
@@ -208,7 +204,6 @@ class RAGChatbot:
             answer=answer,
             citations=citations,
             standalone_question=standalone_q,
-            retrieved_docs=docs,
             turn_count=history_obj.turn_count,
             max_turns=self.settings.max_history_turns,
         )
@@ -232,8 +227,7 @@ class RAGChatbot:
                     answer=not_found,
                     citations=[],
                     standalone_question=standalone_q,
-                    retrieved_docs=[],
-                    turn_count=history_obj.turn_count,
+                        turn_count=history_obj.turn_count,
                     max_turns=self.settings.max_history_turns,
                 ),
             )
@@ -282,7 +276,6 @@ class RAGChatbot:
             answer=answer,
             citations=citations,
             standalone_question=standalone_q,
-            retrieved_docs=docs,
             turn_count=history_obj.turn_count,
             max_turns=self.settings.max_history_turns,
         )
