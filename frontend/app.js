@@ -280,7 +280,7 @@ function renderGraph(graph) {
   const entityItems = entities
     .map(
       (e) =>
-        `<li class="kg-entity" title="${escapeAttr(e.description)}"><span class="kg-name">${escapeHtml(e.name)}</span>` +
+        `<li class="kg-entity" data-entity="${escapeAttr(e.name)}" title="${escapeAttr(e.description || "Xem trên đồ thị")}"><span class="kg-name">${escapeHtml(e.name)}</span>` +
         (e.type ? `<span class="kg-type">${escapeHtml(e.type)}</span>` : "") +
         `</li>`
     )
@@ -297,6 +297,7 @@ function renderGraph(graph) {
     `<details class="kg-graph"><summary>${ICON_GRAPH} Thực thể &amp; quan hệ đã dùng (${entities.length} / ${relations.length})</summary>` +
     (entityItems ? `<div class="kg-subtitle">Thực thể</div><ul class="kg-entities">${entityItems}</ul>` : "") +
     (relationItems ? `<div class="kg-subtitle">Quan hệ</div><ul class="kg-relations">${relationItems}</ul>` : "") +
+    `<button type="button" class="kg-open-graph" data-graph-id="${registerAnswerGraph({ entities, relations })}">${ICON_GRAPH} Xem trên đồ thị</button>` +
     `</details>`
   );
 }
@@ -552,6 +553,8 @@ async function sendChat(message) {
 // ---------- wiring ----------
 
 function init() {
+  initGraphView();
+
   $("new-conversation-btn").addEventListener("click", () =>
     createConversation().catch((e) => addError(e.message))
   );

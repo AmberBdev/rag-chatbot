@@ -123,3 +123,34 @@ class DocumentPreviewOut(BaseModel):
     format: str
     html: str
     highlighted: bool
+
+
+class GraphNodeOut(BaseModel):
+    """One entity in the graph viewer."""
+
+    id: str
+    type: str
+    description: str = ""
+    files: list[str] = []
+    degree: int = 0
+
+
+class GraphEdgeOut(BaseModel):
+    """One relation in the graph viewer."""
+
+    id: str
+    source: str
+    target: str
+    description: str = ""
+    keywords: str = ""
+    weight: float = 1.0
+    files: list[str] = []
+
+
+class GraphOut(BaseModel):
+    """Subgraph around one entity (or the most connected entities for ``*``)."""
+
+    label: str
+    nodes: list[GraphNodeOut]
+    edges: list[GraphEdgeOut]
+    is_truncated: bool = False

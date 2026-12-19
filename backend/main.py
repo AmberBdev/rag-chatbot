@@ -22,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from backend.routers import chat, conversations, documents, meta
+from backend.routers import chat, conversations, documents, graph, meta
 from backend.state import AppState
 from rag.config import Settings
 from rag.log import setup_logging
@@ -65,6 +65,7 @@ def create_app(
     app.include_router(conversations.router)
     app.include_router(chat.router)
     app.include_router(documents.router)
+    app.include_router(graph.router)
 
     frontend_dir = Path(state.settings.frontend_dir)
     if frontend_dir.is_dir():

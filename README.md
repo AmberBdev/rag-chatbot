@@ -23,7 +23,12 @@ Dự án trước đây là naive RAG (Qdrant + BM25). Lịch sử chuyển đ�
 - **Trích dẫn theo trang**: số trang của từng chunk được suy ra từ heading `## Trang N` / `## Page N`
   của tài liệu gốc (5.460/5.460 chunk) và lưu cache ở `data/kg_storage/chunk_pages.json`.
   Chunk phủ nhiều trang hiển thị dạng `trang 12–13`.
-- **Hiển thị thực thể & quan hệ đã dùng** dưới mỗi câu trả lời (gập/mở được).
+- **Hiển thị thực thể & quan hệ đã dùng** dưới mỗi câu trả lời (gập/mở được), kèm nút
+  "Xem trên đồ thị". Bấm vào tên thực thể sẽ mở vùng lân cận của nó trên đồ thị.
+- **Tab "Đồ thị tri thức"**: tìm thực thể, chọn độ sâu và số nút tối đa, xem tổng quan các thực thể
+  nhiều liên kết nhất, bấm nút/cạnh để xem mô tả và nguồn tài liệu, bấm đúp để mở rộng.
+  Link trực tiếp: `/#graph` (tổng quan) hoặc `/#graph=Vancomycin`. Tab này chỉ đọc đồ thị trong RAM,
+  không gọi LLM hay embedding nên không tốn phí.
 - **Bộ nhớ 5 lượt & viết lại câu hỏi**: câu hỏi nối tiếp ("nó có gây độc thận không") được viết lại
   thành câu độc lập trước khi truy xuất.
 - **Bám sát tài liệu**: từ chối rõ ràng khi không có thông tin, bỏ qua lệnh nằm trong tài liệu,
@@ -63,13 +68,18 @@ không insert/delete, tắt LLM cache, nên file trong `data/kg_storage/` không
 │   ├── state.py                # AppState: KGEngine dùng chung, hội thoại, bộ nhớ, cache LLM
 │   ├── schemas.py              # Request/response models
 │   ├── cli.py                  # rag-cli: status, build-pages, ask, chat
-│   └── routers/                # meta (health/config/status), conversations, chat (SSE), documents (preview)
+│   ├── errors.py               # Map lỗi KG → HTTP (503 khi KG đang nạp, 502 khi truy vấn lỗi)
+│   └── routers/                # meta, conversations, chat (SSE), documents (preview), graph (explorer)
 ├── frontend/                   # HTML/CSS/JS thuần, không cần build
+│   ├── app.js                  # Chat, hội thoại, trích dẫn
+│   ├── graph.js                # Tab đồ thị tri thức
+│   └── vendor/vis-network.min.js  # vis-network 9.1.9 (Apache-2.0/MIT), nạp khi mở tab đồ thị
 ├── src/
 │   ├── rag/
 │   │   ├── config.py           # Settings (pydantic-settings, biến KG_*)
 │   │   ├── kg/
-│   │   │   ├── engine.py       # KGEngine: vòng đời LightRAG, event loop riêng, query_data/stats
+│   │   │   ├── engine.py       # KGEngine: vòng đời LightRAG, event loop riêng, query_data/stats/subgraph
+│   │   │   ├── graph_view.py   # Subgraph LightRAG → JSON gọn cho trình xem đồ thị
 │   │   │   ├── models.py       # KGContext/KGEntity/KGRelation/KGChunk + clean_graph_text (<SEP>)
 │   │   │   ├── retriever.py    # KGRetriever: kết quả aquery_data → KGContext (kèm số trang)
 │   │   │   └── pages.py        # Số trang cho chunk (## Trang N / ## Page N) + cache
@@ -154,6 +164,14 @@ uv run rag-serve          # http://127.0.0.1:8000   (Swagger: /docs)
 - Frontend được phục vụ cùng origin với API nên mặc định không cần CORS. Nếu chạy frontend ở port khác
   (dev server riêng), thêm origin đó vào `API_CORS_ORIGINS`. Không dùng `["*"]`: mọi website khác sẽ gọi
   được API và tiêu API key trong `.env`.
+
+API của trình xem đồ thị (xem thêm ở `/docs`):
+
+| Endpoint | Mô tả |
+|---|---|
+| `GET /api/graph/labels?q=&limit=20` | Tên thực thể chứa `q`; để trống `q` thì trả các thực thể nhiều liên kết nhất |
+| `GET /api/graph/subgraph?label=*&max_depth=2&max_nodes=150` | Vùng lân cận của `label` (`*` = tổng quan), tối đa 1000 nút |
+| `GET /api/graph/entities?name=A&name=B` | Loại, mô tả, nguồn của các thực thể theo tên |
 
 ### 5. CLI
 

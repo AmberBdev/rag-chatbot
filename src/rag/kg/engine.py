@@ -300,3 +300,28 @@ class KGEngine:
             "relation_count": graph.number_of_edges(),
             "files": files,
         }
+
+    # --- graph exploration (read-only, no LLM or embedding calls) ---------------
+
+    def graph_labels(self, query: str = "", *, limit: int = 20) -> list[str]:
+        """Entity names matching ``query``, or the most connected entities when empty."""
+        graph = self._require_rag().chunk_entity_relation_graph
+        query = query.strip()
+        coro = graph.search_labels(query, limit) if query else graph.get_popular_labels(limit)
+        return self._submit(coro, timeout=30)
+
+    def entities(self, names: list[str]) -> dict[str, dict[str, Any]]:
+        """Stored properties (entity_type, description, file_path...) of the named entities."""
+        graph = self._require_rag().chunk_entity_relation_graph
+        return self._submit(graph.get_nodes_batch(names), timeout=30)
+
+    def subgraph(self, label: str, *, max_depth: int, max_nodes: int) -> Any:
+        """Neighbourhood of entity ``label`` (``*`` = most connected entities).
+
+        Returns LightRAG's ``KnowledgeGraph`` (nodes, edges, is_truncated).
+        """
+        rag = self._require_rag()
+        return self._submit(
+            rag.get_knowledge_graph(label, max_depth=max_depth, max_nodes=max_nodes),
+            timeout=60,
+        )

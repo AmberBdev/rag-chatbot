@@ -14,6 +14,12 @@ def clean_graph_text(text: str) -> str:
     return " ".join(text.replace(GRAPH_FIELD_SEP, "; ").split())
 
 
+def shorten_graph_text(text: str, limit: int) -> str:
+    """:func:`clean_graph_text`, cut to at most ``limit`` characters with an ellipsis."""
+    compact = clean_graph_text(text)
+    return compact if len(compact) <= limit else compact[: limit - 1].rstrip() + "…"
+
+
 @dataclass(frozen=True)
 class KGEntity:
     """One graph entity used as context."""

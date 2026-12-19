@@ -73,6 +73,39 @@ class _FakeEngine:
     def get_chunk(self, chunk_id: str) -> dict[str, Any] | None:
         return {"content": "Vancomycin là kháng sinh glycopeptid."} if chunk_id == "c1" else None
 
+    def graph_labels(self, query: str = "", *, limit: int = 20) -> list[str]:
+        labels = ["Vancomycin", "MRSA", "Vancomycin-resistant Enterococcus"]
+        return [label for label in labels if query.lower() in label.lower()][:limit]
+
+    def entities(self, names: list[str]) -> dict[str, dict[str, Any]]:
+        known = {"MRSA": {"entity_type": "PATHOGEN", "description": "Tụ cầu<SEP>kháng"}}
+        return {n: known[n] for n in names if n in known}
+
+    def subgraph(self, label: str, *, max_depth: int, max_nodes: int) -> Any:
+        from lightrag.types import KnowledgeGraph, KnowledgeGraphEdge, KnowledgeGraphNode
+
+        if label not in ("*", "Vancomycin"):
+            return KnowledgeGraph()
+        props = {"entity_type": "DRUG", "description": "A<SEP>B", "file_path": "a.md<SEP>b.md"}
+        return KnowledgeGraph(
+            nodes=[
+                KnowledgeGraphNode(id="Vancomycin", labels=["Vancomycin"], properties=props),
+                KnowledgeGraphNode(id="MRSA", labels=["MRSA"], properties={}),
+            ],
+            edges=[
+                KnowledgeGraphEdge(
+                    id="Vancomycin-MRSA",
+                    type="DIRECTED",
+                    source="Vancomycin",
+                    target="MRSA",
+                    properties={"weight": "2.0", "keywords": "điều trị"},
+                ),
+                # Points outside the returned nodes: must be dropped.
+                KnowledgeGraphEdge(id="x", type=None, source="MRSA", target="Ghost", properties={}),
+            ],
+            is_truncated=max_nodes < 3,
+        )
+
     def start(self) -> None:
         raise KGNotReadyError("chưa có dữ liệu")
 
@@ -210,3 +243,40 @@ def test_cors_is_opt_in(tmp_path: Path, origins: list[str], allowed: str | None)
     origin = allowed or "https://evil.example"
     resp = client.get("/api/config", headers={"Origin": origin})
     assert resp.headers.get("access-control-allow-origin") == allowed
+
+
+def test_graph_labels_and_subgraph(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.get("/api/graph/labels", params={"q": "vanco"}).json() == [
+        "Vancomycin",
+        "Vancomycin-resistant Enterococcus",
+    ]
+    graph = client.get("/api/graph/subgraph", params={"label": "Vancomycin", "max_nodes": 2}).json()
+    assert graph["label"] == "Vancomycin" and graph["is_truncated"] is True
+    vanco = graph["nodes"][0]
+    assert (vanco["type"], vanco["description"], vanco["files"], vanco["degree"]) == (
+        "drug",
+        "A; B",
+        ["a.md", "b.md"],
+        1,
+    )
+    assert graph["nodes"][1]["type"] == "other"
+    assert [(e["source"], e["target"], e["weight"]) for e in graph["edges"]] == [
+        ("Vancomycin", "MRSA", 2.0)
+    ]
+    assert client.get("/api/graph/subgraph").json()["label"] == "*"
+
+    found = client.get("/api/graph/entities", params={"name": ["MRSA", "Không có"]}).json()
+    assert [(n["id"], n["type"], n["description"]) for n in found] == [
+        ("MRSA", "pathogen", "Tụ cầu; kháng")
+    ]
+
+
+def test_graph_endpoints_report_missing_entity_and_not_ready(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.get("/api/graph/subgraph", params={"label": "Không có"}).status_code == 404
+    assert client.get("/api/graph/subgraph", params={"max_nodes": 5000}).status_code == 422
+
+    not_ready = _client(tmp_path / "b", engine_ready=False)
+    assert not_ready.get("/api/graph/labels").status_code == 503
+    assert not_ready.get("/api/graph/subgraph").status_code == 503

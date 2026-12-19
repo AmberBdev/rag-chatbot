@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from backend.deps import get_state
+from backend.errors import http_error
 from backend.schemas import (
     ChatRequestIn,
     ChatResponseOut,
@@ -21,8 +22,8 @@ from backend.sse import format_sse
 from backend.state import AppState
 from rag.chain import RAGResponse
 from rag.conversations import Conversation
-from rag.kg.engine import KGError, KGNotReadyError
-from rag.kg.models import clean_graph_text
+from rag.kg.engine import KGError
+from rag.kg.models import shorten_graph_text
 from rag.log import redact_secrets
 
 logger = logging.getLogger("rag.api.chat")
@@ -33,17 +34,7 @@ _DESCRIPTION_MAX_CHARS = 300
 
 
 def _short(text: str, limit: int = _DESCRIPTION_MAX_CHARS) -> str:
-    compact = clean_graph_text(text)
-    return compact if len(compact) <= limit else compact[: limit - 1].rstrip() + "…"
-
-
-def _http_error(exc: Exception) -> HTTPException:
-    """Map domain errors to HTTP errors (503 while the graph loads)."""
-    if isinstance(exc, KGNotReadyError):
-        return HTTPException(status_code=503, detail=str(exc))
-    if isinstance(exc, KGError):
-        return HTTPException(status_code=502, detail=str(exc))
-    return HTTPException(status_code=400, detail=str(exc))
+    return shorten_graph_text(text, limit)
 
 
 def _prepare(state: AppState, payload: ChatRequestIn) -> tuple[Conversation, Any]:
@@ -56,7 +47,7 @@ def _prepare(state: AppState, payload: ChatRequestIn) -> tuple[Conversation, Any
     try:
         bot = state.get_bot(payload.config)
     except (ValueError, KGError) as exc:
-        raise _http_error(exc) from exc
+        raise http_error(exc) from exc
     return conv, bot
 
 
@@ -113,7 +104,7 @@ def chat(payload: ChatRequestIn, state: AppState = Depends(get_state)) -> ChatRe
     try:
         response = bot.ask(payload.message, session_id=conv.id)
     except (ValueError, KGError) as exc:
-        raise _http_error(exc) from exc
+        raise http_error(exc) from exc
     out = to_response_out(conv.id, response)
     _persist(state, out, payload.message.strip())
     return out
