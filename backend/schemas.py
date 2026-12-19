@@ -6,21 +6,22 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from rag.config import QueryMode
+
+EngineState = Literal["loading", "ready", "error", "missing"]
+
 
 class ChatConfigIn(BaseModel):
     """Runtime overrides sent by the frontend sidebar controls."""
 
     openrouter_api_key: str | None = None
     openrouter_llm_model: str | None = Field(default=None, min_length=1)
-    openrouter_embedding_model: str | None = Field(default=None, min_length=1)
-    retrieval_mode: Literal["hybrid", "semantic", "keyword"] | None = None
+    retrieval_mode: QueryMode | None = None
     top_k: int | None = Field(default=None, ge=1, le=50)
-    use_rerank: bool | None = None
-    source_filter: str | None = None
 
 
 class ChatRequestIn(BaseModel):
-    message: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = None
     config: ChatConfigIn | None = None
 
@@ -28,15 +29,31 @@ class ChatRequestIn(BaseModel):
 class CitationOut(BaseModel):
     source: str
     rel_path: str
-    page: int
+    page: int | None = None
+    end_page: int | None = None
     snippet: str
     chunk_id: str = ""
+
+
+class EntityOut(BaseModel):
+    name: str
+    type: str = ""
+    description: str = ""
+
+
+class RelationOut(BaseModel):
+    source: str
+    target: str
+    description: str = ""
+    keywords: str = ""
 
 
 class ChatResponseOut(BaseModel):
     conversation_id: str
     answer: str
     citations: list[CitationOut] = []
+    entities: list[EntityOut] = []
+    relations: list[RelationOut] = []
     standalone_question: str = ""
     turn_count: int = 0
     max_turns: int = 5
@@ -74,54 +91,35 @@ class ConfigOut(BaseModel):
     provider: str
     base_url: str
     llm_model: str
-    embedding_model: str
+    keyword_llm_model: str
+    kg_embedding_model: str
     retrieval_mode: str
+    retrieval_modes: list[str]
     top_k: int
-    use_rerank: bool = False
-    rerank_model: str = ""
     has_api_key: bool
     max_history_turns: int
-    max_upload_mb: int
-    pdf_dir: str
 
 
 class StatusOut(BaseModel):
-    collection_id: str
-    qdrant_location: str = ""
-    qdrant_mode: str = ""
-    exists: bool
-    bm25_ready: bool
-    file_count: int
-    page_count: int
-    chunk_count: int
+    """Knowledge-graph state and size."""
+
+    state: EngineState
+    detail: str = ""
+    kg_working_dir: str
+    doc_count: int = 0
+    chunk_count: int = 0
+    entity_count: int = 0
+    relation_count: int = 0
     files: list[str] = []
-    embedding_model: str
 
 
 class DocumentPreviewOut(BaseModel):
-    """One cited page rendered for the citation preview popup."""
+    """Cited page(s) rendered for the citation preview popup."""
 
     source: str
     rel_path: str
     page: int
+    end_page: int | None = None
     format: str
     html: str
     highlighted: bool
-
-
-class IngestRequestIn(BaseModel):
-    reset: bool = False
-    config: ChatConfigIn | None = None
-
-
-class IngestionStatsOut(BaseModel):
-    collection_id: str
-    total_files: int
-    indexed_files: int
-    skipped_files: int
-    removed_files: int
-    failed_files: list[str] = []
-    total_pages: int
-    scanned_pages: int
-    total_chunks: int
-    elapsed_seconds: float

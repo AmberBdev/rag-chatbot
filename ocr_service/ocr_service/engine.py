@@ -75,14 +75,20 @@ def resolve_runtime(settings: Settings) -> Runtime:
     if settings.device == "cpu" or not cuda_ok:
         precision = "fp32"
         if settings.precision not in ("auto", "fp32"):
-            logger.warning("Precision %s không dùng được trên CPU; chuyển sang fp32.", settings.precision)
-        return Runtime("cpu", precision, notes=["CPU inference is slow (tens of seconds per page)."])
+            logger.warning(
+                "Precision %s không dùng được trên CPU; chuyển sang fp32.", settings.precision
+            )
+        return Runtime(
+            "cpu", precision, notes=["CPU inference is slow (tens of seconds per page)."]
+        )
 
     name = torch.cuda.get_device_name(0)
     cc = torch.cuda.get_device_capability(0)
     notes: list[str] = []
     if cc < (7, 0):
-        notes.append(f"Compute capability {cc[0]}.{cc[1]} < 7.0 is below PaddleOCR-VL's tested range.")
+        notes.append(
+            f"Compute capability {cc[0]}.{cc[1]} < 7.0 is below PaddleOCR-VL's tested range."
+        )
 
     if settings.precision != "auto":
         precision = settings.precision
@@ -133,9 +139,11 @@ def _build_pipeline_config(settings: Settings, runtime: Runtime) -> dict[str, An
         raise EngineError("Chỉ hỗ trợ pipeline_version='v1.8' (xem PaddleOCR-VL-1.8).")
     cfg = yaml.safe_load(base.read_text(encoding="utf-8"))
 
-    device = {"device_type": runtime.device, "device_id": 0} if runtime.device == "gpu" else {
-        "device_type": "cpu"
-    }
+    device = (
+        {"device_type": runtime.device, "device_id": 0}
+        if runtime.device == "gpu"
+        else {"device_type": "cpu"}
+    )
     cfg["use_queues"] = False  # one page at a time; avoids extra threads around the GPU
     cfg["use_layout_deform"] = settings.use_layout_deform
     cfg["use_chart_recognition"] = settings.use_chart_recognition
@@ -197,7 +205,11 @@ class OCREngine:
         runtime = resolve_runtime(self.settings)
         logger.info(
             "Nạp %s | device=%s precision=%s gpu=%s cc=%s",
-            MODEL_NAME, runtime.device, runtime.precision, runtime.gpu_name, runtime.compute_capability,
+            MODEL_NAME,
+            runtime.device,
+            runtime.precision,
+            runtime.gpu_name,
+            runtime.compute_capability,
         )
         for note in runtime.notes:
             logger.warning(note)
@@ -208,7 +220,9 @@ class OCREngine:
         cfg = _build_pipeline_config(self.settings, runtime)
         with tempfile.TemporaryDirectory(prefix="ocr_service_") as tmp:
             cfg_path = Path(tmp) / "pipeline.yaml"
-            cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            cfg_path.write_text(
+                yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8"
+            )
             try:
                 pipeline = PaddleOCRVL(paddlex_config=str(cfg_path))
             except Exception as exc:

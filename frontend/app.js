@@ -1,7 +1,7 @@
 "use strict";
 
 /*
- * RAG PDF Chatbot frontend — talks to the FastAPI backend in ../backend.
+ * Knowledge-graph RAG chatbot frontend — talks to the FastAPI backend in ../backend.
  *
  * When the page is served by the backend itself (http://127.0.0.1:8000/)
  * the API is same-origin. If you serve this folder with a separate static
@@ -21,6 +21,7 @@ const state = {
   activeId: null,
   maxTurns: 5,
   streaming: false,
+  statusTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -31,6 +32,8 @@ const ICON_TRASH =
   '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
 const ICON_BOOK =
   '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/></svg>';
+const ICON_GRAPH =
+  '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.3 7.2 10.6 16M16.7 7.2 13.4 16M7.5 6h9"/></svg>';
 const ICON_FILE =
   '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
 
@@ -112,11 +115,8 @@ function currentConfig() {
   return {
     openrouter_api_key: apiKey || null,
     openrouter_llm_model: $("llm-model-input").value.trim() || null,
-    openrouter_embedding_model: $("embedding-model-input").value.trim() || null,
     retrieval_mode: $("retrieval-select").value,
     top_k: Number($("topk-range").value),
-    use_rerank: $("rerank-toggle").checked,
-    source_filter: $("source-filter").value || null,
   };
 }
 
@@ -248,37 +248,82 @@ function renderMarkdown(md) {
   return out.join("\n");
 }
 
+function pageLabel(page, endPage) {
+  if (page === null || page === undefined || page === "") return "";
+  if (endPage && Number(endPage) !== Number(page)) return `Trang ${page}–${endPage}`;
+  return `Trang ${page}`;
+}
+
 function renderCitations(citations) {
   if (!citations || citations.length === 0) return "";
   const items = citations
-    .map(
-      (c) =>
-        `<li><button type="button" class="citation-item" title="Trang ${escapeHtml(c.page)} — bấm để xem đoạn trích" data-rel-path="${escapeAttr(c.rel_path || c.source)}" data-page="${escapeHtml(c.page)}" data-chunk-id="${escapeAttr(c.chunk_id || "")}" data-source="${escapeAttr(c.source)}" data-snippet="${escapeAttr((c.snippet || "").slice(0, 300))}">${ICON_FILE}<span class="citation-file">${escapeHtml(c.source)}</span></button></li>`
-    )
+    .map((c) => {
+      const label = pageLabel(c.page, c.end_page);
+      return (
+        `<li><button type="button" class="citation-item" title="${escapeAttr(label || "Xem tài liệu")} — bấm để xem đoạn trích"` +
+        ` data-rel-path="${escapeAttr(c.rel_path || c.source)}" data-page="${escapeAttr(c.page ?? "")}"` +
+        ` data-end-page="${escapeAttr(c.end_page ?? "")}" data-chunk-id="${escapeAttr(c.chunk_id || "")}"` +
+        ` data-source="${escapeAttr(c.source)}" data-snippet="${escapeAttr((c.snippet || "").slice(0, 300))}">` +
+        `${ICON_FILE}<span class="citation-file">${escapeHtml(c.source)}</span>` +
+        (label ? `<span class="citation-page">${escapeHtml(label)}</span>` : "") +
+        `</button></li>`
+      );
+    })
     .join("");
   return `<details class="citations"><summary>${ICON_BOOK} Nguồn trích dẫn (${citations.length})</summary><ul>${items}</ul></details>`;
+}
+
+function renderGraph(graph) {
+  const entities = (graph && graph.entities) || [];
+  const relations = (graph && graph.relations) || [];
+  if (entities.length === 0 && relations.length === 0) return "";
+  const entityItems = entities
+    .map(
+      (e) =>
+        `<li class="kg-entity" title="${escapeAttr(e.description)}"><span class="kg-name">${escapeHtml(e.name)}</span>` +
+        (e.type ? `<span class="kg-type">${escapeHtml(e.type)}</span>` : "") +
+        `</li>`
+    )
+    .join("");
+  const relationItems = relations
+    .map(
+      (r) =>
+        `<li class="kg-relation"><span class="kg-edge"><strong>${escapeHtml(r.source)}</strong> → <strong>${escapeHtml(r.target)}</strong></span>` +
+        (r.description ? `<span class="kg-desc">${escapeHtml(r.description)}</span>` : "") +
+        `</li>`
+    )
+    .join("");
+  return (
+    `<details class="kg-graph"><summary>${ICON_GRAPH} Thực thể &amp; quan hệ đã dùng (${entities.length} / ${relations.length})</summary>` +
+    (entityItems ? `<div class="kg-subtitle">Thực thể</div><ul class="kg-entities">${entityItems}</ul>` : "") +
+    (relationItems ? `<div class="kg-subtitle">Quan hệ</div><ul class="kg-relations">${relationItems}</ul>` : "") +
+    `</details>`
+  );
 }
 
 async function openCitationPreview(target) {
   const modal = $("citation-modal");
   const body = $("citation-modal-body");
   const relPath = target.dataset.relPath || "";
-  const page = Number(target.dataset.page || 1);
+  const page = target.dataset.page || "";
+  const endPage = target.dataset.endPage || "";
   $("citation-modal-title").textContent = target.dataset.source || relPath;
-  $("citation-modal-subtitle").textContent = `Trang ${page}`;
+  $("citation-modal-subtitle").textContent = pageLabel(page, endPage);
   body.innerHTML =
     '<div class="preview-loading"><span class="spinner"></span><span>Đang tải bản xem trước…</span></div>';
   modal.hidden = false;
   document.body.style.overflow = "hidden";
   $("citation-close-btn").focus();
 
-  const params = new URLSearchParams({ rel_path: relPath, page: String(page) });
+  const params = new URLSearchParams({ rel_path: relPath });
+  if (page) params.set("page", page);
+  if (endPage) params.set("end_page", endPage);
   if (target.dataset.chunkId) params.set("chunk_id", target.dataset.chunkId);
   if (target.dataset.snippet) params.set("snippet", target.dataset.snippet);
   try {
     const data = await api(`/api/documents/preview?${params.toString()}`);
     $("citation-modal-title").textContent = data.source;
-    $("citation-modal-subtitle").textContent = `Trang ${data.page} · ${data.rel_path}`;
+    $("citation-modal-subtitle").textContent = `${pageLabel(data.page, data.end_page)} · ${data.rel_path}`;
     body.innerHTML = data.html;
     const mark = body.querySelector("mark.citation-highlight");
     if (mark) {
@@ -299,14 +344,18 @@ function updateEmptyState() {
   if (empty) empty.hidden = $("messages").children.length > 0;
 }
 
-function addMessage(role, content, citations = []) {
+function renderAssistant(content, citations, graph) {
+  return renderMarkdown(content) + renderGraph(graph) + renderCitations(citations);
+}
+
+function addMessage(role, content, citations = [], graph = null) {
   const el = document.createElement("div");
   el.className = `message ${role}`;
   if (role === "assistant" && content) {
     el.classList.add("md-content");
-    el.innerHTML = renderMarkdown(content) + renderCitations(citations);
+    el.innerHTML = renderAssistant(content, citations, graph);
   } else {
-    el.innerHTML = escapeHtml(content) + renderCitations(citations);
+    el.innerHTML = escapeHtml(content);
   }
   $("messages").appendChild(el);
   updateEmptyState();
@@ -326,7 +375,7 @@ function addError(message) {
 function renderMessages(messages) {
   $("messages").innerHTML = "";
   for (const msg of messages || []) {
-    addMessage(msg.role, msg.content, msg.citations || []);
+    addMessage(msg.role, msg.content, msg.citations || [], msg.graph || null);
   }
   updateEmptyState();
 }
@@ -404,9 +453,8 @@ async function loadConfig() {
   const cfg = await api("/api/config");
   state.maxTurns = cfg.max_history_turns;
   $("llm-model-input").value = cfg.llm_model;
-  $("embedding-model-input").value = cfg.embedding_model;
+  $("kg-embedding-model").textContent = cfg.kg_embedding_model;
   $("retrieval-select").value = cfg.retrieval_mode;
-  $("rerank-toggle").checked = Boolean(cfg.use_rerank);
   $("topk-range").value = cfg.top_k;
   $("topk-value").textContent = cfg.top_k;
   if (cfg.has_api_key) {
@@ -415,99 +463,33 @@ async function loadConfig() {
   updateMemoryCounter(0);
 }
 
+const STATUS_LABELS = {
+  ready: "Sẵn sàng",
+  loading: "Đang nạp",
+  error: "Lỗi",
+  missing: "Thiếu dữ liệu",
+};
+
 async function loadStatus() {
-  const emb = $("embedding-model-input").value.trim();
-  const path = emb ? `/api/status?embedding_model=${encodeURIComponent(emb)}` : "/api/status";
-  const stats = await api(path);
-
+  const stats = await api("/api/status");
+  const ok = stats.state === "ready";
+  const stat = (value, label) =>
+    `<div class="stat"><span class="stat-num">${escapeHtml(Number(value || 0).toLocaleString("vi-VN"))}</span><span class="stat-label">${label}</span></div>`;
   $("status-info").innerHTML =
-    `<span class="status-badge ${stats.exists ? "ok" : "todo"}"><span class="dot"></span>${stats.exists ? "Đã index" : "Chưa index"}</span>` +
+    `<span class="status-badge ${ok ? "ok" : "todo"}"><span class="dot"></span>Knowledge graph: ${escapeHtml(STATUS_LABELS[stats.state] || stats.state)}</span>` +
     `<div class="stat-grid">` +
-    `<div class="stat"><span class="stat-num">${escapeHtml(String(stats.file_count))}</span><span class="stat-label">File</span></div>` +
-    `<div class="stat"><span class="stat-num">${escapeHtml(String(stats.page_count))}</span><span class="stat-label">Trang</span></div>` +
-    `<div class="stat"><span class="stat-num">${escapeHtml(String(stats.chunk_count))}</span><span class="stat-label">Chunks</span></div>` +
+    stat(stats.doc_count, "Tài liệu") +
+    stat(stats.chunk_count, "Chunks") +
+    stat(stats.entity_count, "Thực thể") +
+    stat(stats.relation_count, "Quan hệ") +
     `</div>` +
-    `<div class="collection-name" title="${escapeHtml(stats.collection_id)}">${escapeHtml(stats.collection_id)}</div>`;
-  $("status-warning").hidden = stats.exists;
+    `<div class="collection-name" title="${escapeAttr(stats.kg_working_dir)}">${escapeHtml(stats.kg_working_dir)}</div>`;
+  $("status-warning").hidden = ok;
+  $("status-warning-text").textContent = stats.detail || "Knowledge graph chưa sẵn sàng.";
 
-  const filter = $("source-filter");
-  const current = filter.value;
-  filter.innerHTML = '<option value="">(Tất cả tài liệu)</option>';
-  for (const file of stats.files) {
-    const opt = document.createElement("option");
-    opt.value = file;
-    opt.textContent = file;
-    filter.appendChild(opt);
-  }
-  filter.value = current;
-}
-
-// ---------- documents ----------
-
-async function uploadPdfs() {
-  const input = $("file-input");
-  if (!input.files || input.files.length === 0) {
-    $("upload-result").textContent = "Chưa chọn file PDF nào.";
-    return;
-  }
-  const form = new FormData();
-  for (const file of input.files) form.append("files", file);
-
-  $("upload-btn").disabled = true;
-  try {
-    const resp = await fetch(`${API_BASE}/api/documents/upload`, {
-      method: "POST",
-      body: form,
-    });
-    const body = await resp.json();
-    if (!resp.ok) throw new Error(body.detail || `HTTP ${resp.status}`);
-    const lines = [];
-    for (const f of body.saved || []) lines.push(`✓ Đã lưu ${f.name}.`);
-    for (const f of body.rejected || []) lines.push(`✕ ${f.name}: ${f.error}`);
-    if (lines.length) lines.push("Nhấn Index tài liệu để cập nhật.");
-    $("upload-result").textContent = lines.join("\n");
-    input.value = "";
-  } catch (err) {
-    $("upload-result").textContent = `Lỗi khi upload: ${err.message}`;
-  } finally {
-    $("upload-btn").disabled = false;
-  }
-}
-
-async function runIngest(reset) {
-  const progress = $("ingest-progress");
-  const status = $("ingest-status");
-  progress.hidden = false;
-  progress.value = 0;
-  status.textContent = "Đang chuẩn bị index…";
-  $("index-btn").disabled = true;
-  $("reset-index-btn").disabled = true;
-  try {
-    const resp = await fetch(`${API_BASE}/api/documents/ingest/stream`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reset, config: currentConfig() }),
-    });
-    await readSse(resp, (event, data) => {
-      if (event === "progress") {
-        progress.max = Math.max(1, data.total);
-        progress.value = data.current;
-        status.textContent = `[${data.current}/${data.total}] ${data.rel_path}`;
-      } else if (event === "done") {
-        status.textContent =
-          `Xong! Mới: ${data.indexed_files}, Bỏ qua: ${data.skipped_files}, ` +
-          `Lỗi: ${data.failed_files.length}, Chunks: ${data.total_chunks} (${Number(data.elapsed_seconds).toFixed(1)}s)`;
-      } else if (event === "error") {
-        status.textContent = `Lỗi khi index: ${data.detail}`;
-      }
-    });
-  } catch (err) {
-    status.textContent = `Lỗi khi index: ${err.message}`;
-  } finally {
-    progress.hidden = true;
-    $("index-btn").disabled = false;
-    $("reset-index-btn").disabled = false;
-    await loadStatus().catch(() => {});
+  clearTimeout(state.statusTimer);
+  if (stats.state === "loading") {
+    state.statusTimer = setTimeout(() => loadStatus().catch(() => {}), 4000);
   }
 }
 
@@ -541,10 +523,13 @@ async function sendChat(message) {
       }
     });
     if (doneData) {
+      loadStatus().catch(() => {});
       state.activeId = doneData.conversation_id;
       assistantEl.classList.add("md-content");
-      assistantEl.innerHTML =
-        renderMarkdown(doneData.answer) + renderCitations(doneData.citations);
+      assistantEl.innerHTML = renderAssistant(doneData.answer, doneData.citations, {
+        entities: doneData.entities,
+        relations: doneData.relations,
+      });
       updateMemoryCounter(doneData.turn_count);
       await refreshConversations();
       const conv = state.conversations.find((c) => c.id === state.activeId);
@@ -603,16 +588,6 @@ function init() {
 
   $("topk-range").addEventListener("input", (e) => {
     $("topk-value").textContent = e.target.value;
-  });
-
-  $("embedding-model-input").addEventListener("change", () =>
-    loadStatus().catch((e) => addError(e.message))
-  );
-
-  $("upload-btn").addEventListener("click", uploadPdfs);
-  $("index-btn").addEventListener("click", () => runIngest(false));
-  $("reset-index-btn").addEventListener("click", () => {
-    if (confirm("Xóa toàn bộ collection và index lại từ đầu?")) runIngest(true);
   });
 
   $("messages").addEventListener("click", (e) => {

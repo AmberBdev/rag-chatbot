@@ -1,11 +1,14 @@
-"""API tests for the FastAPI backend (offline; fake bot, no OpenRouter calls)."""
+"""FastAPI backend tests (offline: fake bot, fake engine, no network)."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from conftest import make_settings
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
@@ -13,12 +16,11 @@ from backend.state import AppState
 from rag.chain import RAGResponse, StreamEvent
 from rag.citations import Citation
 from rag.config import Settings
-from rag.ingestion import IngestionStats
+from rag.kg.engine import KGNotReadyError
+from rag.kg.retriever import KGEntity, KGRelation
 
 
 class _FakeBot:
-    """Chat bot stub yielding fixed tokens + a done event with citations."""
-
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
@@ -31,12 +33,16 @@ class _FakeBot:
                 answer="Xin chào",
                 citations=[
                     Citation(
-                        source="sample.pdf",
-                        rel_path="sample.pdf",
-                        page=1,
-                        snippet="Đoạn trích mẫu",
+                        source="sach.md",
+                        rel_path="sach.md",
+                        page=2,
+                        end_page=3,
+                        snippet="Đoạn trích",
+                        chunk_id="c1",
                     )
                 ],
+                entities=[KGEntity("Vancomycin", "drug", "Kháng sinh " * 100)],
+                relations=[KGRelation("Vancomycin", "MRSA", "điều trị", "điều trị")],
                 standalone_question=question,
                 turn_count=1,
                 max_turns=5,
@@ -44,149 +50,150 @@ class _FakeBot:
         )
 
     def ask(self, question: str, *, session_id: str = "default") -> RAGResponse:
-        for event in self.stream(question, session_id=session_id):
-            if event.type == "done":
-                assert event.response is not None
-                return event.response
-        raise AssertionError("fake bot must yield a done event")
+        done = [e for e in self.stream(question, session_id=session_id) if e.type == "done"]
+        assert done[0].response is not None
+        return done[0].response
 
 
-def _make_settings(tmp_path: Path, **overrides: object) -> Settings:
-    return Settings(
-        _env_file=None,
-        pdf_dir=tmp_path / "pdfs",
-        state_dir=tmp_path / "state",
-        qdrant_path=tmp_path / "qdrant",
-        conversations_file=tmp_path / "conversations.json",
-        **overrides,
+class _FakeEngine:
+    def __init__(self, ready: bool = True) -> None:
+        self.ready = ready
+        self.start_error: Exception | None = None
+        self.chunk_pages: dict[str, Any] = {}
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "doc_count": 2,
+            "chunk_count": 10,
+            "entity_count": 5,
+            "relation_count": 7,
+            "files": ["sach.md"],
+        }
+
+    def get_chunk(self, chunk_id: str) -> dict[str, Any] | None:
+        return {"content": "Vancomycin là kháng sinh glycopeptid."} if chunk_id == "c1" else None
+
+    def start(self) -> None:
+        raise KGNotReadyError("chưa có dữ liệu")
+
+    def close(self) -> None:
+        pass
+
+
+def _client(tmp_path: Path, *, engine_ready: bool = True, fake_bot: bool = True) -> TestClient:
+    settings = make_settings(tmp_path)
+    settings.docs_dir.mkdir(parents=True, exist_ok=True)
+    (settings.docs_dir / "sach.md").write_text(
+        "## Trang 2\n\nVancomycin là kháng sinh glycopeptid.\n\n## Trang 3\n\nKết thúc.\n",
+        encoding="utf-8",
     )
-
-
-@pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    settings = _make_settings(tmp_path, openrouter_api_key="sk-or-v1-fake-test-key")
     state = AppState(
         settings,
-        bot_builder=lambda s, cfg: _FakeBot(s),  # type: ignore[return-value]
+        engine=_FakeEngine(ready=engine_ready),  # type: ignore[arg-type]
+        bot_builder=(lambda s, _c: _FakeBot(s)) if fake_bot else None,
     )
-    app = create_app(state=state)
-    with TestClient(app) as test_client:
-        yield test_client
+    return TestClient(create_app(settings, state, load_engine=False))
 
 
-def test_health_and_config_never_leaks_api_key(client: TestClient) -> None:
-    health = client.get("/api/health")
-    assert health.status_code == 200
-    assert health.json() == {"status": "ok"}
-
-    cfg = client.get("/api/config")
-    assert cfg.status_code == 200
-    body = cfg.json()
-    assert body["provider"] == "openrouter"
-    assert body["has_api_key"] is True
-    assert "sk-or-v1-fake-test-key" not in cfg.text
+def _sse(text: str) -> list[tuple[str, dict[str, Any]]]:
+    frames = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        frames.append((lines["event"], json.loads(lines["data"])))
+    return frames
 
 
-def test_status_endpoint(client: TestClient) -> None:
-    resp = client.get("/api/status")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["collection_id"].startswith("openrouter_")
-    assert body["exists"] is False
-    assert body["files"] == []
+def test_health_config_and_status(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.get("/api/health").json() == {"status": "ok"}
+    config = client.get("/api/config").json()
+    assert config["retrieval_mode"] == "mix"
+    assert config["retrieval_modes"] == ["mix", "local", "global", "hybrid", "naive"]
+    assert config["has_api_key"] is True
+    assert "sk-or" not in json.dumps(config)
+    status = client.get("/api/status").json()
+    assert status["state"] == "ready"
+    assert (status["entity_count"], status["relation_count"]) == (5, 7)
 
 
-def test_conversation_crud_flow(client: TestClient) -> None:
-    created = client.post("/api/conversations", json={})
-    assert created.status_code == 201
-    conv_id = created.json()["id"]
-
-    listed = client.get("/api/conversations")
-    assert listed.status_code == 200
-    assert [c["id"] for c in listed.json()] == [conv_id]
-
-    renamed = client.patch(f"/api/conversations/{conv_id}", json={"title": "Tên mới"})
-    assert renamed.status_code == 200
-    assert renamed.json()["title"] == "Tên mới"
-
-    assert client.get("/api/conversations/does-not-exist").status_code == 404
-
-    deleted = client.delete(f"/api/conversations/{conv_id}")
-    assert deleted.status_code == 200
-    assert client.get(f"/api/conversations/{conv_id}").status_code == 404
+def test_status_reports_missing_storage(tmp_path: Path) -> None:
+    status = _client(tmp_path, engine_ready=False).get("/api/status").json()
+    assert status["state"] == "missing"
+    assert "vdb_chunks.json" in status["detail"]
 
 
-def test_chat_creates_conversation_and_persists_messages(client: TestClient) -> None:
-    resp = client.post("/api/chat", json={"message": "WAFFLED là gì?"})
-    assert resp.status_code == 200
-    body = resp.json()
+def test_chat_persists_citations_and_graph(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    body = client.post("/api/chat", json={"message": "Vancomycin?"}).json()
     assert body["answer"] == "Xin chào"
-    assert body["citations"][0]["source"] == "sample.pdf"
-    assert body["citations"][0]["page"] == 1
+    assert body["citations"][0]["end_page"] == 3
+    assert body["entities"][0]["name"] == "Vancomycin"
+    assert len(body["entities"][0]["description"]) <= 300
+    assert body["relations"][0]["target"] == "MRSA"
 
-    detail = client.get(f"/api/conversations/{body['conversation_id']}")
-    assert detail.status_code == 200
-    messages = detail.json()["messages"]
-    assert [m["role"] for m in messages] == ["user", "assistant"]
-    assert messages[1]["citations"][0]["snippet"] == "Đoạn trích mẫu"
-
-
-def test_chat_stream_sse(client: TestClient) -> None:
-    resp = client.post("/api/chat/stream", json={"message": "Xin chào?"})
-    assert resp.status_code == 200
-    assert "text/event-stream" in resp.headers["content-type"]
-    assert "event: token" in resp.text
-    assert "event: done" in resp.text
-    assert "Xin chào" in resp.text
+    conv = client.get(f"/api/conversations/{body['conversation_id']}").json()
+    assistant = conv["messages"][1]
+    assert assistant["citations"][0]["chunk_id"] == "c1"
+    assert assistant["graph"]["relations"][0]["source"] == "Vancomycin"
 
 
-def test_chat_missing_api_key_returns_400(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    settings = _make_settings(tmp_path, openrouter_api_key=None)
-    app = create_app(settings=settings)
-    with TestClient(app) as no_key_client:
-        resp = no_key_client.post("/api/chat", json={"message": "hỏi gì đó"})
-    assert resp.status_code == 400
-    assert "OPENROUTER_API_KEY" in resp.json()["detail"]
+def test_chat_stream_emits_tokens_then_done(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    response = client.post("/api/chat/stream", json={"message": "Xin chào"})
+    frames = _sse(response.text)
+    assert [kind for kind, _ in frames] == ["token", "token", "done"]
+    assert frames[-1][1]["entities"][0]["type"] == "drug"
 
 
-def test_upload_pdf_validation(client: TestClient, tmp_path: Path) -> None:
-    resp = client.post(
-        "/api/documents/upload",
-        files=[
-            ("files", ("ok.pdf", b"%PDF-1.4 fake content", "application/pdf")),
-            ("files", ("bad.pdf", b"not a pdf", "application/pdf")),
-        ],
+def test_chat_unknown_conversation_and_kg_not_ready(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert (
+        client.post("/api/chat", json={"message": "x", "conversation_id": "nope"}).status_code
+        == 404
     )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert [f["name"] for f in body["saved"]] == ["ok.pdf"]
-    assert [f["name"] for f in body["rejected"]] == ["bad.pdf"]
-    assert (tmp_path / "pdfs" / "uploaded" / "ok.pdf").exists()
+
+    not_ready = _client(tmp_path / "b", engine_ready=False, fake_bot=False)
+    response = not_ready.post("/api/chat", json={"message": "Vancomycin?"})
+    assert response.status_code == 503
+    frames = _sse(not_ready.post("/api/chat/stream", json={"message": "x"}).text)
+    assert frames[0][0] == "error" and frames[0][1]["status"] == 503
 
 
-def test_ingest_stream_sse(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    import backend.routers.documents as documents_module
-
-    def fake_ingest(settings: object, *, reset: bool = False, **kwargs: object) -> IngestionStats:
-        callback = kwargs.get("progress_callback")
-        if callable(callback):
-            callback(1, 1, "sample.pdf")
-        return IngestionStats(collection_id="fake-collection", total_files=1, indexed_files=1)
-
-    monkeypatch.setattr(documents_module, "ingest_pdfs", fake_ingest)
-
-    resp = client.post("/api/documents/ingest/stream", json={"reset": False})
-    assert resp.status_code == 200
-    assert "event: progress" in resp.text
-    assert "event: done" in resp.text
-    assert "fake-collection" in resp.text
+def test_conversation_crud(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    conv = client.post("/api/conversations", json={"title": "Thử"}).json()
+    assert (
+        client.patch(f"/api/conversations/{conv['id']}", json={"title": "Mới"}).json()["title"]
+        == "Mới"
+    )
+    assert len(client.get("/api/conversations").json()) == 1
+    assert client.post(f"/api/conversations/{conv['id']}/messages/clear").status_code == 200
+    assert client.delete(f"/api/conversations/{conv['id']}").json() == {"ok": True}
+    assert client.get(f"/api/conversations/{conv['id']}").status_code == 404
 
 
-def test_frontend_is_served_at_root(client: TestClient) -> None:
-    resp = client.get("/")
-    assert resp.status_code == 200
-    assert "text/html" in resp.headers["content-type"]
-    assert 'id="chat-form"' in resp.text
-    assert 'src="app.js' in resp.text
+def test_preview_uses_chunk_text_from_engine(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    data = client.get(
+        "/api/documents/preview", params={"rel_path": "sach.md", "page": 2, "chunk_id": "c1"}
+    ).json()
+    assert data["highlighted"] is True and data["page"] == 2
+    assert client.get("/api/documents/preview", params={"rel_path": "../x.md"}).status_code == 400
+    assert client.get("/api/documents/preview", params={"rel_path": "none.md"}).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"retrieval_mode": "global", "top_k": 4}, ("global", 4)),
+        ({}, ("mix", 10)),
+    ],
+)
+def test_build_settings_maps_frontend_overrides(
+    tmp_path: Path, config: dict[str, Any], expected: tuple[str, int]
+) -> None:
+    from backend.schemas import ChatConfigIn
+
+    state = AppState(make_settings(tmp_path), engine=_FakeEngine())  # type: ignore[arg-type]
+    settings = state.build_settings(ChatConfigIn(**config))
+    assert (settings.kg_query_mode, settings.kg_chunk_top_k) == expected

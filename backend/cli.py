@@ -1,230 +1,209 @@
-"""CLI entrypoint for the RAG PDF Chatbot (ingest, ask, chat, status)."""
+"""CLI for the knowledge-graph RAG chatbot: status, ask, chat, build-pages."""
 
 from __future__ import annotations
 
 import sys
-from pathlib import Path
-from typing import Literal
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import typer
 
-from rag.chain import RAGChatbot
+from rag.chain import RAGChatbot, RAGResponse, StreamEvent
 from rag.citations import format_citations_text
-from rag.config import Settings
-from rag.ingestion import ingest_pdfs
-from rag.providers import ProviderError, provider_summary
-from rag.qdrant_store import VectorStoreError, get_store_stats
+from rag.config import QUERY_MODES, QueryMode, Settings
+from rag.kg.engine import KGEngine, missing_storage_files
+from rag.kg.pages import load_chunk_pages
+from rag.kg.retriever import KGRetriever
+from rag.providers import provider_summary
 from rag.utils import setup_logging
 
 app = typer.Typer(
     name="rag-cli",
-    help="Chatbot RAG trả lời từ file PDF (LangChain + OpenRouter).",
+    help="Chatbot hỏi–đáp trên knowledge graph (LightRAG + OpenRouter).",
     no_args_is_help=True,
 )
 
+_MODE_HELP = "Kiểu truy xuất LightRAG: " + " | ".join(QUERY_MODES) + "."
 
-def _load_settings(
-    pdf_dir: Path | None = None,
-    retrieval: str | None = None,
-) -> Settings:
+
+def _load_settings(mode: QueryMode | None = None, top_k: int | None = None) -> Settings:
     overrides: dict[str, object] = {}
-    if pdf_dir is not None:
-        overrides["pdf_dir"] = pdf_dir
-    if retrieval is not None:
-        overrides["retrieval_mode"] = retrieval
+    if mode is not None:
+        overrides["kg_query_mode"] = mode
+    if top_k is not None:
+        overrides["kg_chunk_top_k"] = top_k
     settings = Settings(**overrides)
     setup_logging(settings.log_level)
     return settings
 
 
-def _print_friendly_error(exc: Exception) -> None:
+def _fail(exc: Exception) -> typer.Exit:
     typer.secho(f"[Lỗi] {exc}", fg=typer.colors.RED, err=True)
+    return typer.Exit(code=1)
+
+
+@contextmanager
+def _bot(settings: Settings) -> Iterator[RAGChatbot]:
+    """Open the knowledge graph, yield a chatbot, always release the engine."""
+    engine = KGEngine(settings)
+    typer.echo("Đang nạp knowledge graph vào bộ nhớ…", err=True)
+    engine.start()
+    try:
+        retriever = KGRetriever(
+            engine, mode=settings.kg_query_mode, chunk_top_k=settings.kg_chunk_top_k
+        )
+        yield RAGChatbot(settings, retriever=retriever)
+    finally:
+        engine.close()
+
+
+def _print_stream(events: Iterator[StreamEvent]) -> RAGResponse | None:
+    final: RAGResponse | None = None
+    for event in events:
+        if event.type == "token":
+            sys.stdout.write(event.token)
+            sys.stdout.flush()
+        elif event.type == "done":
+            final = event.response
+    typer.echo("")
+    return final
+
+
+def _print_sources(response: RAGResponse | None) -> None:
+    if response is None:
+        return
+    citations = format_citations_text(response.citations)
+    if citations:
+        typer.echo("\n" + citations)
+    if response.entities:
+        names = ", ".join(entity.name for entity in response.entities)
+        typer.secho(f"Thực thể liên quan: {names}", fg=typer.colors.BLUE)
 
 
 @app.command()
 def status() -> None:
-    """Hiển thị cấu hình hiện tại và trạng thái index của collection."""
+    """Hiển thị cấu hình và trạng thái knowledge graph."""
     try:
         settings = _load_settings()
         summary = provider_summary(settings)
-        stats = get_store_stats(settings)
-        typer.echo(f"Provider       : {summary['provider']} ({summary['base_url']})")
-        typer.echo(f"LLM model      : {summary['llm_model']}")
-        typer.echo(f"Embedding model: {summary['embedding_model']}")
-        typer.echo(f"Collection ID  : {stats['collection_id']}")
-        typer.echo(f"Qdrant         : {settings.qdrant_location}")
-        typer.echo(f"PDF dir        : {settings.pdf_dir}")
-        typer.echo(f"Indexed        : {'Có' if stats['exists'] else 'Chưa'}")
-        typer.echo(f"Files / Pages / Chunks: {stats['file_count']} / {stats['page_count']} / {stats['chunk_count']}")
-        typer.echo(f"BM25 ready     : {'Có' if stats['bm25_ready'] else 'Chưa'}")
-    except Exception as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
-
-
-@app.command()
-def ingest(
-    reset: bool = typer.Option(False, "--reset", help="Xóa collection cũ và index lại từ đầu."),
-    pdf_dir: Path | None = typer.Option(
-        None, "--pdf-dir", help="Thư mục chứa PDF (mặc định đọc từ .env)."
-    ),
-) -> None:
-    """Nạp và index toàn bộ file PDF/Markdown trong thư mục cấu hình."""
-    try:
-        settings = _load_settings(pdf_dir=pdf_dir)
+        typer.echo(f"Provider        : {summary['provider']} ({summary['base_url']})")
+        typer.echo(f"LLM trả lời     : {summary['llm_model']}")
+        typer.echo(f"LLM keyword     : {summary['keyword_llm_model']}")
         typer.echo(
-            f"Bắt đầu ingest | provider=openrouter | embedding={settings.active_embedding_model} "
-            f"| pdf_dir={settings.pdf_dir}"
+            f"Embedding (KG)  : {summary['kg_embedding_model']} "
+            f"({summary['kg_embedding_dim']} chiều)"
         )
-
-        def _on_progress(idx: int, total: int, rel_path: str) -> None:
-            typer.echo(f"  [{idx}/{total}] {rel_path}")
-
-        stats = ingest_pdfs(
-            settings,
-            reset=reset,
-            progress_callback=_on_progress,
+        typer.echo(f"Query mode      : {summary['kg_query_mode']}")
+        typer.echo(f"KG working dir  : {summary['kg_working_dir']}")
+        missing = missing_storage_files(settings.kg_working_dir)
+        if missing:
+            typer.secho("KG sẵn sàng     : Chưa (thiếu " + ", ".join(missing) + ")", fg="yellow")
+            return
+        engine = KGEngine(settings)
+        engine.start()
+        try:
+            stats = engine.stats()
+        finally:
+            engine.close()
+        typer.echo("KG sẵn sàng     : Có")
+        typer.echo(
+            f"Tài liệu / Chunk: {stats['doc_count']} / {stats['chunk_count']} "
+            f"(có số trang: {len(engine.chunk_pages)})"
         )
-        typer.secho("\nHoàn tất ingestion!", fg=typer.colors.GREEN)
-        typer.echo(f"  Collection    : {stats.collection_id}")
-        typer.echo(f"  Tổng file     : {stats.total_files}")
-        typer.echo(f"  Đã index mới  : {stats.indexed_files}")
-        typer.echo(f"  Bỏ qua (cũ)   : {stats.skipped_files}")
-        typer.echo(f"  Đã gỡ bỏ      : {stats.removed_files}")
-        typer.echo(f"  Lỗi (bỏ qua)  : {len(stats.failed_files)}")
-        typer.echo(f"  Tổng trang    : {stats.total_pages} (nghi scan: {stats.scanned_pages})")
-        typer.echo(f"  Tổng chunks   : {stats.total_chunks}")
-        typer.echo(f"  Thời gian     : {stats.elapsed_seconds:.2f}s")
-        if stats.failed_files:
-            typer.secho("  File lỗi: " + ", ".join(stats.failed_files), fg=typer.colors.YELLOW)
-    except (ValueError, ProviderError, VectorStoreError) as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
+        typer.echo(f"Thực thể / Quan hệ: {stats['entity_count']} / {stats['relation_count']}")
     except Exception as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
+        raise _fail(exc) from exc
+
+
+@app.command("build-pages")
+def build_pages(
+    force: bool = typer.Option(False, "--force", help="Tính lại kể cả khi cache còn hợp lệ."),
+) -> None:
+    """Tính số trang cho từng chunk của KG (chunk_pages.json)."""
+    try:
+        settings = _load_settings()
+        mapping = load_chunk_pages(settings.kg_working_dir, rebuild=force)
+        typer.secho(f"Đã có số trang cho {len(mapping)} chunk.", fg=typer.colors.GREEN)
+    except Exception as exc:
+        raise _fail(exc) from exc
 
 
 @app.command()
 def ask(
-    question: str = typer.Argument(..., help="Câu hỏi cần tra cứu trong tài liệu PDF."),
-    retrieval: Literal["hybrid", "semantic", "keyword"] | None = typer.Option(
-        None, "--retrieval", "-r", help="Kiểu truy xuất: hybrid | semantic | keyword."
-    ),
-    source: str | None = typer.Option(
-        None, "--source", "-s", help="Lọc theo tên file, rel_path hoặc chủ đề."
+    question: str = typer.Argument(..., help="Câu hỏi cần tra cứu trong tài liệu."),
+    mode: QueryMode | None = typer.Option(None, "--mode", "-m", help=_MODE_HELP),
+    top_k: int | None = typer.Option(
+        None, "--top-k", "-k", min=1, max=50, help="Số chunk ngữ cảnh."
     ),
     no_stream: bool = typer.Option(False, "--no-stream", help="Tắt streaming."),
 ) -> None:
-    """Hỏi một câu đơn lẻ và in câu trả lời kèm nguồn trích dẫn."""
+    """Hỏi một câu và in câu trả lời kèm nguồn trích dẫn."""
     try:
-        settings = _load_settings(retrieval=retrieval)
-        bot = RAGChatbot(
-            settings,
-            retrieval_mode=retrieval,
-            source_filter=source,
-        )
-
-        if no_stream:
-            resp = bot.ask(question, session_id="cli_single")
-            typer.echo(resp.answer)
-            citations_str = format_citations_text(resp.citations)
-            if citations_str:
-                typer.echo("\n" + citations_str)
-            return
-
-        final_resp = None
-        for event in bot.stream(question, session_id="cli_single"):
-            if event.type == "token":
-                sys.stdout.write(event.token)
-                sys.stdout.flush()
-            elif event.type == "done":
-                final_resp = event.response
-        typer.echo("")
-        if final_resp:
-            citations_str = format_citations_text(final_resp.citations)
-            if citations_str:
-                typer.echo("\n" + citations_str)
-    except (ValueError, ProviderError, VectorStoreError) as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
+        settings = _load_settings(mode, top_k)
+        with _bot(settings) as bot:
+            if no_stream:
+                response = bot.ask(question, session_id="cli_single")
+                typer.echo(response.answer)
+            else:
+                response = _print_stream(bot.stream(question, session_id="cli_single"))
+            _print_sources(response)
     except Exception as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
+        raise _fail(exc) from exc
 
 
 @app.command()
 def chat(
-    retrieval: Literal["hybrid", "semantic", "keyword"] | None = typer.Option(
-        None, "--retrieval", "-r", help="Kiểu truy xuất: hybrid | semantic | keyword."
+    mode: QueryMode | None = typer.Option(None, "--mode", "-m", help=_MODE_HELP),
+    session: str = typer.Option(
+        "cli_default", "--session", help="Session ID cho bộ nhớ hội thoại."
     ),
-    source: str | None = typer.Option(
-        None, "--source", "-s", help="Lọc theo tên file, rel_path hoặc chủ đề."
-    ),
-    session: str = typer.Option("cli_default", "--session", help="Session ID cho bộ nhớ hội thoại."),
 ) -> None:
-    """Mở vòng lặp hội thoại tương tác (nhớ 5 lượt gần nhất)."""
+    """Hội thoại nhiều lượt (nhớ các lượt gần nhất; lệnh /clear, /status, /exit)."""
     try:
-        settings = _load_settings(retrieval=retrieval)
-        bot = RAGChatbot(
-            settings,
-            retrieval_mode=retrieval,
-            source_filter=source,
-        )
-        summary = provider_summary(settings)
-        typer.secho(
-            f"RAG Chat [{summary['provider']}/{summary['llm_model']} | {settings.retrieval_mode}]",
-            fg=typer.colors.CYAN,
-            bold=True,
-        )
-        typer.echo("Lệnh hỗ trợ: /clear (xóa lịch sử), /status, /exit\n")
-
-        while True:
-            try:
-                user_input = input(f"[Nhớ {bot.turn_count(session)}/{settings.max_history_turns}] Bạn: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                typer.echo("\nTạm biệt!")
-                break
-
-            if not user_input:
-                continue
-            if user_input.lower() in {"/exit", "/quit", "exit", "quit"}:
-                typer.echo("Tạm biệt!")
-                break
-            if user_input.lower() == "/clear":
-                bot.clear_history(session)
-                typer.secho("Đã xóa lịch sử hội thoại.", fg=typer.colors.YELLOW)
-                continue
-            if user_input.lower() == "/status":
-                typer.echo(
-                    f"Session={session} | Đang nhớ {bot.turn_count(session)}/{settings.max_history_turns} lượt"
-                )
-                continue
-
-            typer.secho("Bot: ", fg=typer.colors.GREEN, nl=False)
-            final_resp = None
-            try:
-                for event in bot.stream(user_input, session_id=session):
-                    if event.type == "token":
-                        sys.stdout.write(event.token)
-                        sys.stdout.flush()
-                    elif event.type == "done":
-                        final_resp = event.response
-                typer.echo("")
-                if final_resp:
-                    citations_str = format_citations_text(final_resp.citations)
-                    if citations_str:
-                        typer.echo(citations_str)
-                typer.echo("")
-            except Exception as exc:
-                typer.echo("")
-                _print_friendly_error(exc)
-    except (ValueError, ProviderError, VectorStoreError) as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
+        settings = _load_settings(mode)
+        with _bot(settings) as bot:
+            typer.secho(
+                f"KG Chat [{settings.openrouter_llm_model} | mode={settings.kg_query_mode}]",
+                fg=typer.colors.CYAN,
+                bold=True,
+            )
+            typer.echo("Lệnh hỗ trợ: /clear (xóa lịch sử), /status, /exit\n")
+            _chat_loop(bot, settings, session)
     except Exception as exc:
-        _print_friendly_error(exc)
-        raise typer.Exit(code=1)
+        raise _fail(exc) from exc
+
+
+def _chat_loop(bot: RAGChatbot, settings: Settings, session: str) -> None:
+    while True:
+        prompt = f"[Nhớ {bot.turn_count(session)}/{settings.max_history_turns}] Bạn: "
+        try:
+            user_input = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            typer.echo("\nTạm biệt!")
+            return
+        command = user_input.lower()
+        if not user_input:
+            continue
+        if command in {"/exit", "/quit", "exit", "quit"}:
+            typer.echo("Tạm biệt!")
+            return
+        if command == "/clear":
+            bot.clear_history(session)
+            typer.secho("Đã xóa lịch sử hội thoại.", fg=typer.colors.YELLOW)
+            continue
+        if command == "/status":
+            typer.echo(
+                f"Session={session} | Đang nhớ "
+                f"{bot.turn_count(session)}/{settings.max_history_turns} lượt"
+            )
+            continue
+        typer.secho("Bot: ", fg=typer.colors.GREEN, nl=False)
+        try:
+            _print_sources(_print_stream(bot.stream(user_input, session_id=session)))
+            typer.echo("")
+        except Exception as exc:
+            typer.echo("")
+            typer.secho(f"[Lỗi] {exc}", fg=typer.colors.RED, err=True)
 
 
 if __name__ == "__main__":

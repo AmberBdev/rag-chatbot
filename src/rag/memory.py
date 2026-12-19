@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
 from langchain_core.chat_history import BaseChatMessageHistory
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -61,7 +61,11 @@ class SlidingWindowChatHistory(BaseChatMessageHistory):
         used_tokens = 0
         idx = len(recent) - 1
         while idx >= 0:
-            if idx >= 1 and isinstance(recent[idx], AIMessage) and isinstance(recent[idx - 1], HumanMessage):
+            if (
+                idx >= 1
+                and isinstance(recent[idx], AIMessage)
+                and isinstance(recent[idx - 1], HumanMessage)
+            ):
                 pair = [recent[idx - 1], recent[idx]]
                 pair_tokens = sum(_estimate_tokens(str(m.content)) for m in pair)
                 if kept and (used_tokens + pair_tokens) > budget:
@@ -74,7 +78,7 @@ class SlidingWindowChatHistory(BaseChatMessageHistory):
                 msg_tokens = _estimate_tokens(str(msg.content))
                 if kept and (used_tokens + msg_tokens) > budget:
                     break
-                kept = [msg] + kept
+                kept = [msg, *kept]
                 used_tokens += msg_tokens
                 idx -= 1
 

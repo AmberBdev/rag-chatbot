@@ -1,4 +1,4 @@
-"""Persistent multi-conversation store for the RAG PDF Chatbot."""
+"""Persistent multi-conversation store (JSON file, atomic writes)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ MAX_AUTO_TITLE_LEN = 45
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _make_auto_title(text: str, max_len: int = MAX_AUTO_TITLE_LEN) -> str:
@@ -53,7 +53,7 @@ class Conversation:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Conversation":
+    def from_dict(cls, data: dict[str, Any]) -> Conversation:
         now = _now_iso()
         return cls(
             id=str(data["id"]),
@@ -86,7 +86,9 @@ class ConversationStore:
                     loaded[conv.id] = conv
             self._conversations = loaded
         except Exception as exc:
-            logger.warning("Không thể đọc file lịch sử hội thoại %s (%s); khởi tạo mới.", self.path, exc)
+            logger.warning(
+                "Không thể đọc file lịch sử hội thoại %s (%s); khởi tạo mới.", self.path, exc
+            )
             self._conversations = {}
 
     def _save(self) -> None:
@@ -155,15 +157,15 @@ class ConversationStore:
         conv_id: str,
         role: str,
         content: str,
-        citations: list[dict[str, Any]] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> Conversation | None:
+        """Append one message; non-empty ``extra`` fields (citations, graph) are stored too."""
         conv = self._conversations.get(conv_id)
         if conv is None:
             return None
 
         msg: dict[str, Any] = {"role": role, "content": content}
-        if citations:
-            msg["citations"] = citations
+        msg.update({key: value for key, value in (extra or {}).items() if value})
 
         if role == "user" and conv.title == DEFAULT_CONVERSATION_TITLE:
             conv.title = _make_auto_title(content)
@@ -182,7 +184,7 @@ class ConversationStore:
         if history.messages or not conv.messages:
             return
 
-        # Reconstruct Q&A pairs in chronological order; SlidingWindowChatHistory trims automatically.
+        # Rebuild Q&A pairs in order; SlidingWindowChatHistory trims automatically.
         pending_user: str | None = None
         for msg in conv.messages:
             role = msg.get("role")

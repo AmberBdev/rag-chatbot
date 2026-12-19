@@ -1,137 +1,91 @@
-"""Tests for citation preview: markdown rendering, highlight, preview endpoint."""
+"""Markdown rendering, highlight placement and citation preview."""
 
 from __future__ import annotations
 
-import json
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
-from backend.main import create_app
-from backend.state import AppState
-from rag.config import Settings
-from rag.preview import build_preview, find_highlight_span, render_markdown
-from rag.providers import embedding_id
+from rag.markdown import MARK_CLOSE, MARK_OPEN, place_highlight, render_markdown
+from rag.preview import build_preview, find_highlight_span
 
-DOC_MD = (
-    "# Tài liệu mẫu\n\n"
-    "## Trang 1\nNội dung trang một về kháng sinh.\n\n"
-    "## Trang 2\nCơ chế tác dụng gồm ức chế tổng hợp vách tế bào\n"
-    "và ức chế tổng hợp protein. Đoạn văn khác ở trang hai.\n"
+DOC = (
+    "# Sách\n\n"
+    "## Trang 1\n\nGiới thiệu chung.\n\n"
+    "## Trang 2\n\nVancomycin là kháng sinh glycopeptid.\n\n"
+    "| Thuốc | Liều |\n|---|---|\n| Vancomycin | 15 mg/kg |\n\n"
+    "## Trang 3\n\nTheo dõi nồng độ đáy.\n"
 )
 
 
-def test_find_highlight_span_ignores_whitespace() -> None:
-    span = find_highlight_span("alpha beta\ngamma delta", "beta gamma")
-    assert span == (6, 16)
-    assert find_highlight_span("alpha beta", "không tồn tại") is None
+@pytest.fixture
+def docs_dir(tmp_path: Path) -> Path:
+    root = tmp_path / "docs"
+    root.mkdir()
+    (root / "sach.md").write_text(DOC, encoding="utf-8")
+    (root / "note.txt").write_text("x", encoding="utf-8")
+    return root
 
 
-def test_render_markdown_escapes_and_formats() -> None:
+def test_render_markdown_escapes_html_and_renders_blocks() -> None:
     html = render_markdown(
-        "# Tiêu đề\n\nĐoạn **đậm** và <script>alert(1)</script>.\n\n"
-        "- một\n- hai\n\n| A | B |\n|---|---|\n| 1 | 2 |"
+        "## Tiêu đề\n\n<script>x</script> **đậm**\n\n- a\n- b\n\n| A | B |\n|---|---|\n| 1 | 2 |"
     )
-    assert "<script>" not in html
-    assert "&lt;script&gt;" in html
+    assert "<h2>Tiêu đề</h2>" in html
+    assert "&lt;script&gt;" in html and "<script>" not in html
     assert "<strong>đậm</strong>" in html
-    assert "<li>một</li>" in html
-    assert "<td>1</td>" in html
+    assert "<ul><li>a</li><li>b</li></ul>" in html
+    assert "<th>A</th>" in html and "<td>2</td>" in html
 
 
-@pytest.fixture()
-def preview_setup(tmp_path: Path) -> tuple[Settings, Path]:
-    pdf_dir = tmp_path / "pdfs"
-    pdf_dir.mkdir(parents=True)
-    (pdf_dir / "doc.md").write_text(DOC_MD, encoding="utf-8")
-    settings = Settings(
-        _env_file=None,
-        pdf_dir=pdf_dir,
-        state_dir=tmp_path / "state",
-        qdrant_path=tmp_path / "qdrant",
-        conversations_file=tmp_path / "conversations.json",
-        openrouter_api_key="sk-or-v1-fake-test-key",
+def test_highlight_spanning_blocks_stays_balanced() -> None:
+    text = "## Trang 2\n\nĐoạn một.\n\n| A | B |\n|---|---|\n| x | y |\n"
+    marked = place_highlight(text, 0, len(text))
+    # Markers are moved off block syntax so the heading/table still render.
+    assert marked.startswith("## " + MARK_OPEN)
+    html = render_markdown(marked)
+    assert html.count('<mark class="citation-highlight">') == html.count("</mark>")
+    assert "<h2><mark" in html and "<table>" in html
+    assert MARK_OPEN not in html and MARK_CLOSE not in html
+
+
+def test_find_highlight_span_ignores_whitespace_and_falls_back_to_prefix() -> None:
+    text = "Vancomycin   là\nkháng sinh glycopeptid."
+    assert find_highlight_span(text, "Vancomycin là kháng sinh") is not None
+    long_needle = " ".join(["Vancomycin", "là", "kháng"] + ["khác"] * 70)
+    assert find_highlight_span(text, long_needle) is None
+    assert find_highlight_span(text, "") is None
+
+
+def test_preview_highlights_chunk_across_page_range(docs_dir: Path) -> None:
+    chunk = (
+        "Vancomycin là kháng sinh glycopeptid.\n\n| Thuốc | Liều |\n|---|---|\n"
+        "| Vancomycin | 15 mg/kg |\n\n## Trang 3\n\nTheo dõi"
     )
-    return settings, pdf_dir
-
-
-def test_build_preview_highlights_cited_snippet(preview_setup: tuple[Settings, Path]) -> None:
-    settings, _ = preview_setup
-    out = build_preview(
-        settings,
-        "doc.md",
-        page=2,
-        snippet="ức chế tổng hợp vách tế bào và ức chế tổng hợp protein.",
+    data = build_preview(
+        docs_dir, "sach.md", 2, end_page=3, chunk_id="c1", chunk_lookup=lambda _: chunk
     )
-    assert out["highlighted"] is True
-    assert out["page"] == 2
-    assert '<mark class="citation-highlight">' in out["html"]
-    assert "ức chế tổng hợp vách tế bào" in out["html"]
-    assert "Nội dung trang một" not in out["html"]
+    assert data["highlighted"] is True
+    assert (data["page"], data["end_page"]) == (2, 3)
+    assert "<mark" in data["html"] and "Theo dõi" in data["html"]
 
 
-def test_build_preview_blocks_path_traversal(preview_setup: tuple[Settings, Path]) -> None:
-    settings, _ = preview_setup
-    with pytest.raises(ValueError, match="không hợp lệ"):
-        build_preview(settings, "../secret.md", page=1)
+def test_preview_falls_back_to_page_containing_snippet(docs_dir: Path) -> None:
+    data = build_preview(docs_dir, "sach.md", 1, snippet="Theo dõi nồng độ đáy…")
+    assert data["highlighted"] is True
+    assert data["page"] == 3 and data["end_page"] is None
 
 
-@pytest.fixture()
-def client(preview_setup: tuple[Settings, Path]) -> Iterator[TestClient]:
-    settings, _ = preview_setup
-    app = create_app(state=AppState(settings))
-    with TestClient(app) as test_client:
-        yield test_client
+def test_preview_without_match_shows_cited_page(docs_dir: Path) -> None:
+    data = build_preview(docs_dir, "sach.md", 1, snippet="không tồn tại")
+    assert data["highlighted"] is False
+    assert data["page"] == 1 and "Giới thiệu" in data["html"]
 
 
-def test_preview_endpoint_by_snippet(client: TestClient) -> None:
-    resp = client.get(
-        "/api/documents/preview",
-        params={
-            "rel_path": "doc.md",
-            "page": 2,
-            "snippet": "ức chế tổng hợp vách tế bào và ức chế tổng hợp protein.",
-        },
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["source"] == "doc.md"
-    assert body["format"] == "md"
-    assert body["highlighted"] is True
-    assert '<mark class="citation-highlight">' in body["html"]
-
-
-def test_preview_endpoint_resolves_exact_chunk_by_id(
-    client: TestClient, preview_setup: tuple[Settings, Path]
-) -> None:
-    settings, _ = preview_setup
-    bm25_path = settings.state_dir / embedding_id(settings) / "bm25_docs.json"
-    bm25_path.parent.mkdir(parents=True, exist_ok=True)
-    bm25_path.write_text(
-        json.dumps(
-            [
-                {
-                    "page_content": "ức chế tổng hợp vách tế bào và ức chế tổng hợp protein.",
-                    "metadata": {"chunk_id": "doc.md#p2_c0", "page": 2},
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    resp = client.get(
-        "/api/documents/preview",
-        params={"rel_path": "doc.md", "page": 2, "chunk_id": "doc.md#p2_c0"},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["highlighted"] is True
-    assert '<mark class="citation-highlight">ức chế tổng hợp vách tế bào' in body["html"]
-
-
-def test_preview_endpoint_errors(client: TestClient) -> None:
-    assert client.get("/api/documents/preview", params={"rel_path": "../x.md"}).status_code == 400
-    assert (
-        client.get("/api/documents/preview", params={"rel_path": "missing.md"}).status_code == 404
-    )
+def test_preview_rejects_traversal_unsupported_and_missing(docs_dir: Path) -> None:
+    with pytest.raises(ValueError):
+        build_preview(docs_dir, "../secret.md")
+    with pytest.raises(ValueError):
+        build_preview(docs_dir, "note.txt")
+    with pytest.raises(FileNotFoundError):
+        build_preview(docs_dir, "missing.md")

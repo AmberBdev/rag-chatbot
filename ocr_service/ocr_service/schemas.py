@@ -8,9 +8,15 @@ from pydantic import BaseModel, Field
 class BlockOut(BaseModel):
     """One layout region recognised on a page, in reading order."""
 
-    label: str = Field(description="Layout class, e.g. text, paragraph_title, table, formula, image.")
-    text: str = Field(default="", description="Recognised content (Markdown/HTML/LaTeX for tables and formulas).")
-    bbox: list[float] = Field(default_factory=list, description="[x1, y1, x2, y2] in page-image pixels.")
+    label: str = Field(
+        description="Layout class, e.g. text, paragraph_title, table, formula, image."
+    )
+    text: str = Field(
+        default="", description="Recognised content (Markdown/HTML/LaTeX for tables and formulas)."
+    )
+    bbox: list[float] = Field(
+        default_factory=list, description="[x1, y1, x2, y2] in page-image pixels."
+    )
 
 
 class PageOut(BaseModel):

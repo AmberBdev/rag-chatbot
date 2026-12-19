@@ -39,13 +39,16 @@ def test_auto_title_and_clear_messages(tmp_path: Path) -> None:
     store = ConversationStore(tmp_path / "conversations.json")
     conv = store.create()
 
-    long_prompt = "Giải thích chi tiết quy trình đánh giá hiệu năng hệ thống RAG với tài liệu PDF dài"
+    long_prompt = "Giải thích chi tiết quy trình đánh giá hiệu năng hệ thống RAG với tài liệu dài"
     store.append_message(conv.id, "user", long_prompt)
     store.append_message(
         conv.id,
         "assistant",
         "Đây là câu trả lời.",
-        citations=[{"source": "doc.pdf", "page": 2, "snippet": "trích đoạn"}],
+        extra={
+            "citations": [{"source": "doc.md", "page": 2, "snippet": "trích đoạn"}],
+            "graph": None,
+        },
     )
 
     updated = store.get(conv.id)
@@ -53,7 +56,8 @@ def test_auto_title_and_clear_messages(tmp_path: Path) -> None:
     assert updated.title != DEFAULT_CONVERSATION_TITLE
     assert updated.title.endswith("…")
     assert len(updated.messages) == 2
-    assert updated.messages[1]["citations"][0]["source"] == "doc.pdf"
+    assert updated.messages[1]["citations"][0]["source"] == "doc.md"
+    assert "graph" not in updated.messages[1]
 
     # Subsequent user message should not overwrite the title
     first_title = updated.title

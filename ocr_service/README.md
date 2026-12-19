@@ -70,7 +70,9 @@ Python client:
 import httpx
 
 with open("scan.pdf", "rb") as fh:
-    r = httpx.post("http://127.0.0.1:8100/v1/ocr", files={"file": fh}, data={"pages": "1-5"}, timeout=600)
+    r = httpx.post(
+        "http://127.0.0.1:8100/v1/ocr", files={"file": fh}, data={"pages": "1-5"}, timeout=600
+    )
 r.raise_for_status()
 text = r.json()["markdown"]
 ```

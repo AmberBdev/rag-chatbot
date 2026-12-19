@@ -94,9 +94,13 @@ def create_app(settings: Settings | None = None, engine: OCREngine | None = None
     @app.post("/v1/ocr", response_model=OcrResponse, dependencies=[Depends(require_auth)])
     async def ocr(
         file: Annotated[UploadFile, File(description="PDF hoặc ảnh (PNG/JPG/TIFF/WEBP...).")],
-        pages: Annotated[str | None, Form(description="Ví dụ '1-3,5'. Mặc định: tất cả trang.")] = None,
+        pages: Annotated[
+            str | None, Form(description="Ví dụ '1-3,5'. Mặc định: tất cả trang.")
+        ] = None,
         dpi: Annotated[int | None, Form(ge=72, le=400, description="DPI render PDF.")] = None,
-        include_blocks: Annotated[bool, Form(description="Trả về từng vùng layout + bbox.")] = False,
+        include_blocks: Annotated[
+            bool, Form(description="Trả về từng vùng layout + bbox.")
+        ] = False,
     ) -> OcrResponse:
         started = time.perf_counter()
         if not admission.try_enter():

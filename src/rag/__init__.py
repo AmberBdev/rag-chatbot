@@ -1,1 +1,1 @@
-"""RAG PDF Chatbot package powered by LangChain."""
+"""Knowledge-graph RAG chatbot core (LightRAG retrieval + LangChain answering)."""

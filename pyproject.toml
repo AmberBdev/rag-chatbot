@@ -4,22 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rag-chatbot"
-version = "0.1.0"
-description = "PDF RAG Chatbot powered by LangChain + OpenRouter (Hybrid Retrieval, 5-turn Memory)"
+version = "0.2.0"
+description = "Knowledge-graph RAG chatbot (LightRAG + OpenRouter) with 5-turn memory and page-level citations"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    # Core LangChain stack
+    # Answer generation (LCEL prompt + streaming chat model via OpenRouter)
     "langchain-core>=1.0.0,<2.0.0",
-    "langchain-text-splitters>=1.0.0,<2.0.0",
-    # Vector store & Retrieval (Qdrant local server via Docker Compose; embedded path for tests)
-    "qdrant-client>=1.12.0,<2.0.0",
-    "rank-bm25>=0.2.2,<1.0.0",
-    # PDF parsing
-    "pymupdf>=2.0.0,<3.0.0",
-    # OpenRouter via OpenAI-compatible client (chat + embeddings)
     "langchain-openai>=1.0.0,<2.0.0",
-    # Config, CLI, UI, Reliability
+    # Config, CLI, reliability
     "pydantic>=2.10.0,<3.0.0",
     "pydantic-settings>=2.10.0,<3.0.0",
     "python-dotenv>=1.0.0,<2.0.0",
@@ -28,18 +21,24 @@ dependencies = [
     # FastAPI backend (serves the frontend/ static UI)
     "fastapi>=0.115.0,<1.0.0",
     "uvicorn[standard]>=0.30.0,<1.0.0",
-    "python-multipart>=0.0.9,<1.0.0",
+    # Vendored LightRAG (src/lightrag, MIT) runtime dependencies for the
+    # JSON KV / NanoVectorDB / NetworkX storages and the OpenAI-compatible client.
+    "aiohttp>=3.9.0",
+    "json-repair>=0.59.9,<1.0.0",
+    "nano-vectordb>=0.0.4",
+    "networkx>=3.0",
+    "numpy>=1.24.0,<3.0.0",
+    "openai>=2.0.0,<3.0.0",
+    "pandas>=2.0.0,<2.4.0",
+    "pipmaster>=0.5.0",
+    "pypinyin>=0.50.0",
+    "PyYAML>=6.0,<7.0",
+    "tiktoken>=0.7.0",
 ]
 
 [project.scripts]
 rag-serve = "backend.main:main"
-
-# Optional cross-encoder reranking (USE_RERANK=true, runs locally):
-#   uv sync --extra rerank
-[project.optional-dependencies]
-rerank = [
-    "sentence-transformers>=3.0.0",
-]
+rag-cli = "backend.cli:app"
 
 [dependency-groups]
 dev = [
@@ -50,13 +49,30 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src", "."]
-include = ["rag*", "backend*"]
+include = ["rag*", "lightrag*", "backend*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# Vendored third-party code keeps its upstream style.
+extend-exclude = ["src/lightrag"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# Vietnamese UI/prompt text legitimately uses en dashes, ellipses and similar glyphs.
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
 # FastAPI/Typer idioms: Depends()/File()/Option() in parameter defaults are intended.
 "backend/**" = ["B008"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["rag", "backend", "lightrag"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
 addopts = "-v"
+markers = [
+    "integration: needs the real knowledge graph in data/kg_storage and an OpenRouter key",
+]

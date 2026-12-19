@@ -200,11 +200,11 @@ button.block { display: flex; width: 100%; margin-top: 8px; }
 .config-details .chevron { width: 16px; height: 16px; color: var(--faint); transition: transform 0.2s; margin-left: auto; }
 .config-details[open] .chevron { transform: rotate(180deg); }
 .config-details[open] summary.section-title { margin-bottom: 4px; }
-#ingest-progress { width: 100%; margin-top: 10px; accent-color: var(--primary); height: 8px; }
+
 
 /* status */
 .status-info { display: flex; flex-direction: column; gap: 9px; }
-.stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .stat {
   background: #f8fafc; border: 1px solid var(--border); border-radius: 12px;
   padding: 9px 6px; text-align: center;
@@ -524,3 +524,33 @@ mark.citation-highlight {
 .md-content a { color: #4f46e5; text-decoration: none; }
 .md-content a:hover { text-decoration: underline; }
 .md-content hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+
+/* ---------- citation page + knowledge-graph context ---------- */
+.citation-page {
+  margin-left: auto; flex-shrink: 0; font-size: 0.75rem; font-weight: 600;
+  color: var(--muted); background: #f1f5f9; border-radius: 999px; padding: 1px 8px;
+}
+.kg-graph { margin-top: 10px; font-size: 0.87rem; }
+.kg-graph summary {
+  cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px;
+  font-weight: 600; color: #047857;
+}
+.kg-graph summary::-webkit-details-marker { display: none; }
+.kg-graph summary .icon { width: 15px; height: 15px; }
+.kg-subtitle {
+  margin: 10px 0 5px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--faint);
+}
+.kg-entities { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.kg-entity {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+  background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; cursor: help;
+}
+.kg-type { font-size: 0.7rem; color: #059669; background: #d1fae5; border-radius: 999px; padding: 0 6px; }
+.kg-relations { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.kg-relation {
+  padding: 7px 10px; border-radius: 10px; background: #f8fafc; border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.kg-edge strong { color: #3730a3; font-weight: 600; }
+.kg-desc { color: var(--muted); font-size: 0.82rem; }
