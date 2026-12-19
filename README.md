@@ -138,8 +138,19 @@ cp .env.example .env     # rồi điền OPENROUTER_API_KEY=sk-or-v1-...
 
 ### 3. Đưa knowledge graph vào dự án
 
+**Nhận dự án từ người khác (không có Build-knowledge-graph):** `data/` không nằm trong git. Xin gói
+`rag-chatbot-data.zip` (~630 MB, chứa 40 file `.md` và `data/kg_storage/`) rồi giải nén ở thư mục gốc repo:
+
+```bash
+unzip rag-chatbot-data.zip        # tạo data/*.md và data/kg_storage/ (12 file)
+uv run rag-cli status             # kỳ vọng: 40 / 5460 / 42120 / 103386
+```
+
+Gói này không có `kv_store_llm_response_cache.json` (392 MB, cache LLM lúc build KG). Chatbot không cần
+file này. Nó chỉ cần khi nạp thêm tài liệu vào KG bên Build-knowledge-graph.
+
 KG được build trong dự án **Build-knowledge-graph** (`./scripts/build_duoc_ly_kg.sh`), không build trong chatbot.
-Copy output sang (giữ bản gốc):
+Nếu có sẵn dự án đó trên máy, copy output sang (giữ bản gốc):
 
 ```bash
 rsync -a --exclude scan_spool ../Build-knowledge-graph/rag_storage_duoc_ly/ data/kg_storage/
