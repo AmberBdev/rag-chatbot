@@ -4,6 +4,10 @@ Pipeline per question: rewrite the follow-up into a standalone query using the
 last turns of the conversation, retrieve entities/relations/chunks from the
 LightRAG knowledge graph, then answer with the grounded QA prompt (sync or
 streamed) and attach page-level citations.
+
+Transient API errors (429, 5xx, timeouts) are retried by the OpenAI client
+itself (``MAX_RETRIES``, see :func:`rag.providers.get_llm`), so this module does
+not add a second retry layer.
 """
 
 from __future__ import annotations
@@ -16,13 +20,11 @@ from typing import Any, Literal, Protocol
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.runnables import Runnable
-from tenacity import retry, stop_after_attempt, wait_exponential
 
 from rag.citations import Citation, extract_citations
 from rag.config import Settings
 from rag.context import format_context
-from rag.kg.retriever import KGContext, KGEntity, KGRelation
+from rag.kg.models import KGContext, KGEntity, KGRelation
 from rag.language import is_refusal, language_instruction, not_found_message
 from rag.memory import MemoryStore, SlidingWindowChatHistory
 from rag.prompts import build_qa_prompt, build_rewrite_prompt
@@ -119,28 +121,16 @@ class RAGChatbot:
 
     # --- pipeline steps ----------------------------------------------------------
 
-    def _invoke_with_retry(self, chain: Runnable, payload: dict[str, Any]) -> str:
-        @retry(
-            stop=stop_after_attempt(max(1, self.settings.max_retries + 1)),
-            wait=wait_exponential(multiplier=1, min=1, max=16),
-            reraise=True,
-        )
-        def _call() -> str:
-            return str(chain.invoke(payload))
-
-        return _call()
-
     def _rewrite_question(self, question: str, chat_history: list[BaseMessage]) -> str:
         """Rewrite a follow-up question into a standalone query when history exists."""
         if not chat_history:
             return question
         try:
-            rewritten = self._invoke_with_retry(
-                self._rewrite_chain,
+            rewritten = self._rewrite_chain.invoke(
                 {
                     "history_text": format_history_for_rewrite(chat_history),
                     "question": question,
-                },
+                }
             ).strip()
         except Exception as exc:
             logger.warning("Rewrite câu hỏi thất bại (%s); dùng câu hỏi gốc.", exc)
@@ -186,7 +176,7 @@ class RAGChatbot:
         turn = self._start_turn(question, session_id)
         if turn.context.is_empty:
             return self._finish_turn(turn, not_found_message(turn.question), grounded=False)
-        answer = self._invoke_with_retry(self._qa_chain, self._qa_payload(turn)).strip()
+        answer = self._qa_chain.invoke(self._qa_payload(turn)).strip()
         return self._finish_turn(turn, answer, grounded=True)
 
     def stream(self, question: str, *, session_id: str = "default") -> Iterator[StreamEvent]:
@@ -200,27 +190,12 @@ class RAGChatbot:
             )
             return
 
-        payload = self._qa_payload(turn)
         chunks: list[str] = []
-        max_attempts = max(1, self.settings.max_retries + 1)
-        for attempt in range(1, max_attempts + 1):
-            try:
-                for token in self._qa_chain.stream(payload):
-                    text = str(token)
-                    if text:
-                        chunks.append(text)
-                        yield StreamEvent(type="token", token=text)
-                break
-            except Exception as exc:
-                # Retrying after tokens were sent would duplicate output.
-                if chunks or attempt >= max_attempts:
-                    raise
-                logger.warning(
-                    "Stream thất bại trước token đầu (lần %d/%d): %s; thử lại...",
-                    attempt,
-                    max_attempts,
-                    exc,
-                )
+        for token in self._qa_chain.stream(self._qa_payload(turn)):
+            text = str(token)
+            if text:
+                chunks.append(text)
+                yield StreamEvent(type="token", token=text)
 
         answer = "".join(chunks).strip()
         yield StreamEvent(type="done", response=self._finish_turn(turn, answer, grounded=True))

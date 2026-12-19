@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from rag.kg.retriever import KGChunk
+from rag.kg.models import KGChunk
 
 _PAGE_HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+(?:Trang|Page)\s+\d+\s*$", re.IGNORECASE)
 

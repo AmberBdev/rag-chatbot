@@ -70,19 +70,20 @@ không insert/delete, tắt LLM cache, nên file trong `data/kg_storage/` không
 │   │   ├── config.py           # Settings (pydantic-settings, biến KG_*)
 │   │   ├── kg/
 │   │   │   ├── engine.py       # KGEngine: vòng đời LightRAG, event loop riêng, query_data/stats
-│   │   │   ├── retriever.py    # KGRetriever + KGContext/KGEntity/KGRelation/KGChunk
+│   │   │   ├── models.py       # KGContext/KGEntity/KGRelation/KGChunk + clean_graph_text (<SEP>)
+│   │   │   ├── retriever.py    # KGRetriever: kết quả aquery_data → KGContext (kèm số trang)
 │   │   │   └── pages.py        # Số trang cho chunk (## Trang N / ## Page N) + cache
 │   │   ├── chain.py            # RAGChatbot: rewrite → retrieve → answer (ask/stream)
 │   │   ├── context.py          # Định dạng ngữ cảnh 3 phần cho prompt
 │   │   ├── citations.py        # Citation, khử trùng lặp, nhãn trang
 │   │   ├── prompts.py          # Prompt rewrite (few-shot dược lý) & QA grounded
 │   │   ├── language.py         # Nhận diện tiếng Việt/Anh, câu từ chối
-│   │   ├── memory.py           # Cửa sổ trượt 5 lượt / 2000 tokens
-│   │   ├── conversations.py    # Lưu đa hội thoại (JSON atomic write)
+│   │   ├── memory.py           # Cửa sổ trượt 5 lượt / 2000 tokens (thread-safe)
+│   │   ├── conversations.py    # Lưu đa hội thoại (JSON atomic write, khoá RLock)
 │   │   ├── markdown.py         # Renderer Markdown an toàn + highlight cân bằng thẻ
 │   │   ├── preview.py          # Popup xem trang được trích dẫn
 │   │   ├── providers.py        # ChatOpenAI qua OpenRouter
-│   │   └── utils.py            # Logging + che API key
+│   │   └── log.py              # Logging + che API key
 │   └── lightrag/               # Bản copy thư viện LightRAG 1.5.7 từ Build-knowledge-graph (MIT, xem LICENSE)
 ├── eval/                       # questions.jsonl + run_eval.py (Hit@K theo mode, correctness, refusal)
 ├── tests/                      # Unit/API tests offline + 1 integration test (opt-in)
@@ -122,6 +123,8 @@ cp .env.example .env     # rồi điền OPENROUTER_API_KEY=sk-or-v1-...
 | `KG_CHUNK_TOP_K` / `KG_TOP_K` | `10` / `40` | Số chunk ngữ cảnh / số thực thể–quan hệ lấy từ đồ thị |
 | `KG_WORKING_DIR` | `data/kg_storage` | Thư mục output LightRAG |
 | `DOCS_DIR` | `data` | Tài liệu Markdown gốc cho popup trích dẫn |
+| `MAX_RETRIES` | `3` | Số lần retry của ChatOpenAI (lớp retry duy nhất cho LLM trả lời) |
+| `API_CORS_ORIGINS` | `[]` (tắt CORS) | JSON list origin được phép gọi API từ trình duyệt, ví dụ `["http://localhost:5173"]` |
 
 ### 3. Đưa knowledge graph vào dự án
 
@@ -148,6 +151,9 @@ uv run rag-serve          # http://127.0.0.1:8000   (Swagger: /docs)
 - **RAM**: tiến trình chiếm khoảng 3–4 GB sau khi nạp KG. Chỉ chạy **một** worker, và không chạy
   `lightrag-server` của Build-knowledge-graph song song trên máy 7 GB RAM.
 - Nếu `.env` không có API key, KG sẽ nạp ở câu hỏi đầu tiên có key dán từ giao diện.
+- Frontend được phục vụ cùng origin với API nên mặc định không cần CORS. Nếu chạy frontend ở port khác
+  (dev server riêng), thêm origin đó vào `API_CORS_ORIGINS`. Không dùng `["*"]`: mọi website khác sẽ gọi
+  được API và tiêu API key trong `.env`.
 
 ### 5. CLI
 

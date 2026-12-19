@@ -17,7 +17,7 @@ from rag.chain import RAGResponse, StreamEvent
 from rag.citations import Citation
 from rag.config import Settings
 from rag.kg.engine import KGNotReadyError
-from rag.kg.retriever import KGEntity, KGRelation
+from rag.kg.models import KGEntity, KGRelation
 
 
 class _FakeBot:
@@ -197,3 +197,16 @@ def test_build_settings_maps_frontend_overrides(
     state = AppState(make_settings(tmp_path), engine=_FakeEngine())  # type: ignore[arg-type]
     settings = state.build_settings(ChatConfigIn(**config))
     assert (settings.kg_query_mode, settings.kg_chunk_top_k) == expected
+
+
+@pytest.mark.parametrize(
+    ("origins", "allowed"),
+    [([], None), (["http://localhost:5500"], "http://localhost:5500")],
+)
+def test_cors_is_opt_in(tmp_path: Path, origins: list[str], allowed: str | None) -> None:
+    settings = make_settings(tmp_path, api_cors_origins=origins)
+    state = AppState(settings, engine=_FakeEngine(), bot_builder=lambda s, _c: _FakeBot(s))  # type: ignore[arg-type]
+    client = TestClient(create_app(settings, state, load_engine=False))
+    origin = allowed or "https://evil.example"
+    resp = client.get("/api/config", headers={"Origin": origin})
+    assert resp.headers.get("access-control-allow-origin") == allowed

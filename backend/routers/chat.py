@@ -22,7 +22,8 @@ from backend.state import AppState
 from rag.chain import RAGResponse
 from rag.conversations import Conversation
 from rag.kg.engine import KGError, KGNotReadyError
-from rag.utils import redact_secrets
+from rag.kg.models import clean_graph_text
+from rag.log import redact_secrets
 
 logger = logging.getLogger("rag.api.chat")
 
@@ -32,7 +33,7 @@ _DESCRIPTION_MAX_CHARS = 300
 
 
 def _short(text: str, limit: int = _DESCRIPTION_MAX_CHARS) -> str:
-    compact = " ".join(text.replace("<SEP>", "; ").split())
+    compact = clean_graph_text(text)
     return compact if len(compact) <= limit else compact[: limit - 1].rstrip() + "…"
 
 
@@ -103,11 +104,7 @@ def _persist(state: AppState, out: ChatResponseOut, question: str) -> None:
         "citations": [c.model_dump() for c in out.citations],
         "graph": graph if (graph["entities"] or graph["relations"]) else None,
     }
-    with state.lock:
-        state.conversations.append_message(out.conversation_id, "user", question)
-        state.conversations.append_message(
-            out.conversation_id, "assistant", out.answer, extra=extra
-        )
+    state.conversations.append_exchange(out.conversation_id, question, out.answer, extra=extra)
 
 
 @router.post("/chat", response_model=ChatResponseOut)

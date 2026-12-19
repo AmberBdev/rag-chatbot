@@ -1,4 +1,8 @@
-"""Persistent multi-conversation store (JSON file, atomic writes)."""
+"""Persistent multi-conversation store (JSON file, atomic writes).
+
+The store is shared by concurrent FastAPI threadpool requests, so every read
+and write goes through one re-entrant lock.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -70,6 +75,7 @@ class ConversationStore:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self._conversations: dict[str, Conversation] = {}
+        self._lock = threading.RLock()
         self._load()
 
     def _load(self) -> None:
@@ -103,14 +109,16 @@ class ConversationStore:
 
     def list_conversations(self) -> list[Conversation]:
         """Return all conversations ordered from most recently updated to oldest."""
-        return sorted(
-            self._conversations.values(),
-            key=lambda c: (c.updated_at, c.created_at),
-            reverse=True,
-        )
+        with self._lock:
+            return sorted(
+                self._conversations.values(),
+                key=lambda c: (c.updated_at, c.created_at),
+                reverse=True,
+            )
 
     def get(self, conv_id: str) -> Conversation | None:
-        return self._conversations.get(conv_id)
+        with self._lock:
+            return self._conversations.get(conv_id)
 
     def create(self, title: str = DEFAULT_CONVERSATION_TITLE) -> Conversation:
         now = _now_iso()
@@ -121,76 +129,84 @@ class ConversationStore:
             updated_at=now,
             messages=[],
         )
-        self._conversations[conv.id] = conv
-        self._save()
-        return conv
-
-    def rename(self, conv_id: str, new_title: str) -> Conversation | None:
-        conv = self._conversations.get(conv_id)
-        if conv is None:
-            return None
-        cleaned = new_title.strip()
-        if cleaned:
-            conv.title = cleaned
-            conv.updated_at = _now_iso()
+        with self._lock:
+            self._conversations[conv.id] = conv
             self._save()
         return conv
 
+    def rename(self, conv_id: str, new_title: str) -> Conversation | None:
+        with self._lock:
+            conv = self._conversations.get(conv_id)
+            if conv is None:
+                return None
+            cleaned = new_title.strip()
+            if cleaned:
+                conv.title = cleaned
+                conv.updated_at = _now_iso()
+                self._save()
+            return conv
+
     def delete(self, conv_id: str) -> bool:
-        if conv_id not in self._conversations:
-            return False
-        del self._conversations[conv_id]
-        self._save()
-        return True
+        with self._lock:
+            if conv_id not in self._conversations:
+                return False
+            del self._conversations[conv_id]
+            self._save()
+            return True
 
     def clear_messages(self, conv_id: str) -> Conversation | None:
-        conv = self._conversations.get(conv_id)
-        if conv is None:
-            return None
-        conv.messages = []
-        conv.updated_at = _now_iso()
-        self._save()
-        return conv
+        with self._lock:
+            conv = self._conversations.get(conv_id)
+            if conv is None:
+                return None
+            conv.messages = []
+            conv.updated_at = _now_iso()
+            self._save()
+            return conv
 
-    def append_message(
+    def append_exchange(
         self,
         conv_id: str,
-        role: str,
-        content: str,
+        question: str,
+        answer: str,
         extra: dict[str, Any] | None = None,
     ) -> Conversation | None:
-        """Append one message; non-empty ``extra`` fields (citations, graph) are stored too."""
-        conv = self._conversations.get(conv_id)
-        if conv is None:
-            return None
+        """Append a user question and its answer together (one write, never half a turn)."""
+        with self._lock:
+            conv = self._conversations.get(conv_id)
+            if conv is None:
+                return None
+            self._add(conv, "user", question, None)
+            self._add(conv, "assistant", answer, extra)
+            self._save()
+            return conv
 
+    @staticmethod
+    def _add(conv: Conversation, role: str, content: str, extra: dict[str, Any] | None) -> None:
         msg: dict[str, Any] = {"role": role, "content": content}
         msg.update({key: value for key, value in (extra or {}).items() if value})
-
         if role == "user" and conv.title == DEFAULT_CONVERSATION_TITLE:
             conv.title = _make_auto_title(content)
-
         conv.messages.append(msg)
         conv.updated_at = _now_iso()
-        self._save()
-        return conv
 
     def sync_memory(self, conv_id: str, memory_store: MemoryStore) -> None:
         """Hydrate in-memory sliding-window chat history from persisted messages if needed."""
-        conv = self._conversations.get(conv_id)
-        if conv is None:
-            return
-        history = memory_store.get_history(conv_id)
-        if history.messages or not conv.messages:
-            return
+        with self._lock:
+            conv = self._conversations.get(conv_id)
+            if conv is None:
+                return
+            history = memory_store.get_history(conv_id)
+            if history.messages or not conv.messages:
+                return
 
-        # Rebuild Q&A pairs in order; SlidingWindowChatHistory trims automatically.
-        pending_user: str | None = None
-        for msg in conv.messages:
-            role = msg.get("role")
-            content = str(msg.get("content") or "")
-            if role == "user":
-                pending_user = content
-            elif role == "assistant" and pending_user is not None:
-                history.add_turn(pending_user, content)
-                pending_user = None
+            # Rebuild Q&A pairs in order; SlidingWindowChatHistory trims automatically.
+            pending_user: str | None = None
+            for msg in conv.messages:
+                role = msg.get("role")
+                content = str(msg.get("content") or "")
+                if role == "user":
+                    pending_user = content
+                elif role == "assistant" and pending_user is not None:
+                    history.add_turn(pending_user, content)
+                    pending_user = None

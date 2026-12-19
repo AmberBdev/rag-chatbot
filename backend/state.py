@@ -51,7 +51,7 @@ class AppState:
         )
         self.engine = engine if engine is not None else KGEngine(settings)
         self.bot_builder = bot_builder
-        self.lock = threading.Lock()
+        self._llm_lock = threading.Lock()
         self._llm_cache: dict[str, Any] = {}
         self._loader: threading.Thread | None = None
         self._stats: dict[str, Any] | None = None
@@ -141,7 +141,7 @@ class AppState:
 
     def _get_llm(self, settings: Settings) -> Any:
         key = f"{settings.openrouter_llm_model}|{_hash_secret(settings.openrouter_key)}"
-        with self.lock:
+        with self._llm_lock:
             llm = self._llm_cache.get(key)
             if llm is None:
                 llm = get_llm(settings)
@@ -178,8 +178,7 @@ class AppState:
             if conv is None:
                 raise KeyError(conversation_id)
             return conv
-        with self.lock:
-            return self.conversations.create()
+        return self.conversations.create()
 
     def sync_memory(self, conversation_id: str) -> None:
         """Hydrate the in-memory turn window from persisted messages if needed."""

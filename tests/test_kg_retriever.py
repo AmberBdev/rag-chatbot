@@ -6,7 +6,8 @@ from conftest import FakeKGBackend, sample_query_result
 
 from rag.citations import extract_citations, format_citations_text, make_snippet
 from rag.context import format_context
-from rag.kg.retriever import KGChunk, KGContext, KGRetriever, parse_query_result
+from rag.kg.models import KGChunk, KGContext
+from rag.kg.retriever import KGRetriever, parse_query_result
 
 
 def test_parse_query_result_maps_entities_relations_chunks_and_pages() -> None:

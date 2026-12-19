@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.routers import chat, conversations, documents, meta
 from backend.state import AppState
 from rag.config import Settings
-from rag.utils import setup_logging
+from rag.log import setup_logging
 
 logger = logging.getLogger("rag.api")
 
@@ -50,14 +50,16 @@ def create_app(
     app = FastAPI(title="Knowledge-Graph RAG Chatbot API", version="0.2.0", lifespan=lifespan)
     app.state.rag_state = state
 
-    # Allow the frontend/ folder to be served separately during development
-    # (e.g. a static file server on another port). Same-origin use needs no CORS.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # The bundled frontend is served from the same origin and needs no CORS.
+    # Opening the API to other origins would let any web page the user visits
+    # spend the configured OpenRouter key, so it is opt-in (API_CORS_ORIGINS).
+    if state.settings.api_cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=state.settings.api_cors_origins,
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=["Content-Type"],
+        )
 
     app.include_router(meta.router)
     app.include_router(conversations.router)

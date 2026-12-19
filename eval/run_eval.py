@@ -18,9 +18,10 @@ from typing import Any
 from rag.chain import RAGChatbot
 from rag.config import QUERY_MODES, Settings
 from rag.kg.engine import KGEngine
-from rag.kg.retriever import KGChunk, KGRetriever
+from rag.kg.models import KGChunk
+from rag.kg.retriever import KGRetriever
 from rag.language import is_refusal
-from rag.utils import setup_logging
+from rag.log import setup_logging
 
 REFUSAL_MARKERS = (
     "không tìm thấy thông tin",

@@ -12,11 +12,10 @@ dependencies = [
     # Answer generation (LCEL prompt + streaming chat model via OpenRouter)
     "langchain-core>=1.0.0,<2.0.0",
     "langchain-openai>=1.0.0,<2.0.0",
-    # Config, CLI, reliability
+    # Config and CLI
     "pydantic>=2.10.0,<3.0.0",
     "pydantic-settings>=2.10.0,<3.0.0",
     "python-dotenv>=1.0.0,<2.0.0",
-    "tenacity>=9.0.0,<10.0.0",
     "typer>=0.15.0,<1.0.0",
     # FastAPI backend (serves the frontend/ static UI)
     "fastapi>=0.115.0,<1.0.0",
@@ -33,6 +32,7 @@ dependencies = [
     "pipmaster>=0.5.0",
     "pypinyin>=0.50.0",
     "PyYAML>=6.0,<7.0",
+    "tenacity>=9.0.0,<10.0.0",
     "tiktoken>=0.7.0",
 ]
 
@@ -73,6 +73,10 @@ known-first-party = ["rag", "backend", "lightrag"]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
 addopts = "-v"
+filterwarnings = [
+    # Third-party (pypinyin, imported by LightRAG) on Python 3.14.
+    "ignore:codecs.open\\(\\) is deprecated:DeprecationWarning:pypinyin",
+]
 markers = [
     "integration: needs the real knowledge graph in data/kg_storage and an OpenRouter key",
 ]

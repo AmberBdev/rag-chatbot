@@ -12,7 +12,7 @@ from backend.schemas import (
     RenameConversationIn,
 )
 from backend.state import AppState
-from rag.conversations import Conversation
+from rag.conversations import DEFAULT_CONVERSATION_TITLE, Conversation
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
@@ -49,9 +49,8 @@ def create_conversation(
     payload: CreateConversationIn | None = None,
     state: AppState = Depends(get_state),
 ) -> ConversationOut:
-    title = (payload.title if payload else None) or "Cuộc trò chuyện mới"
-    with state.lock:
-        conv = state.conversations.create(title)
+    title = (payload.title if payload else None) or DEFAULT_CONVERSATION_TITLE
+    conv = state.conversations.create(title)
     return _detail(state, conv)
 
 
@@ -73,8 +72,7 @@ def rename_conversation(
     payload: RenameConversationIn,
     state: AppState = Depends(get_state),
 ) -> ConversationOut:
-    with state.lock:
-        conv = state.conversations.rename(conversation_id, payload.title)
+    conv = state.conversations.rename(conversation_id, payload.title)
     if conv is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy cuộc trò chuyện.")
     return _detail(state, conv)
@@ -85,10 +83,8 @@ def delete_conversation(
     conversation_id: str,
     state: AppState = Depends(get_state),
 ) -> dict[str, bool]:
-    with state.lock:
-        deleted = state.conversations.delete(conversation_id)
-        if deleted:
-            state.memory.clear(conversation_id)
+    deleted = state.conversations.delete(conversation_id)
+    state.memory.clear(conversation_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Không tìm thấy cuộc trò chuyện.")
     return {"ok": True}
@@ -99,10 +95,8 @@ def clear_messages(
     conversation_id: str,
     state: AppState = Depends(get_state),
 ) -> ConversationOut:
-    with state.lock:
-        conv = state.conversations.clear_messages(conversation_id)
-        if conv is not None:
-            state.memory.clear(conversation_id)
+    conv = state.conversations.clear_messages(conversation_id)
+    state.memory.clear(conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy cuộc trò chuyện.")
     return _detail(state, conv)

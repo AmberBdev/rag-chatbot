@@ -3,15 +3,9 @@
 from __future__ import annotations
 
 from rag.citations import format_page_label
-from rag.kg.retriever import KGContext
+from rag.kg.models import KGContext, clean_graph_text
 
-_SEP = "<SEP>"
 _EMPTY_CONTEXT = "(Không tìm thấy đoạn tài liệu nào phù hợp.)"
-
-
-def _clean(text: str) -> str:
-    """Collapse LightRAG multi-value separators and whitespace."""
-    return " ".join(text.replace(_SEP, "; ").split())
 
 
 def format_context(ctx: KGContext) -> str:
@@ -29,16 +23,15 @@ def format_context(ctx: KGContext) -> str:
         lines = []
         for entity in ctx.entities:
             kind = f" ({entity.type})" if entity.type else ""
-            lines.append(f"- {entity.name}{kind}: {_clean(entity.description)}")
+            lines.append(f"- {entity.name}{kind}: {clean_graph_text(entity.description)}")
         sections.append("### Thực thể liên quan (đồ thị tri thức)\n" + "\n".join(lines))
 
     if ctx.relations:
         lines = []
         for relation in ctx.relations:
-            keywords = f" [{_clean(relation.keywords)}]" if relation.keywords else ""
-            lines.append(
-                f"- {relation.source} → {relation.target}: {_clean(relation.description)}{keywords}"
-            )
+            keywords = f" [{clean_graph_text(relation.keywords)}]" if relation.keywords else ""
+            description = clean_graph_text(relation.description)
+            lines.append(f"- {relation.source} → {relation.target}: {description}{keywords}")
         sections.append("### Quan hệ giữa các thực thể\n" + "\n".join(lines))
 
     blocks = []

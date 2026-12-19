@@ -13,16 +13,13 @@ dist/
 node_modules/
 *.log
 
-# Local data (Qdrant local via Docker: vectors in data/qdrant_storage/;
-# embedded path for tests/offline: data/qdrant/; only auxiliary state is local)
-*.db
+# Local data: source Markdown, knowledge graph (data/kg_storage/), conversations
 data/
+*.db
 
-# Test documents (PDF gốc nằm trong data/ đã ignore ở trên; giữ *.pdf toàn cục
-# để tránh commit nhầm PDF thả ở root/subfolder. Không ignore *.txt toàn cục:
-# dễ nuốt mất file hợp lệ như LICENSE/requirements)
+# Source PDFs never belong in git (the OCR Markdown lives in data/)
 *.pdf
 
-# Internal planning & eval reports
+# Internal planning & generated eval report
 PLAN.md
 eval/report.md

@@ -280,8 +280,15 @@ class KGEngine:
     @staticmethod
     async def _collect_stats(rag: Any) -> dict[str, Any]:
         graph = await rag.chunk_entity_relation_graph._get_graph()
-        docs = await rag.doc_status.get_docs_paginated(page=1, page_size=200)
-        doc_items = docs[0] if isinstance(docs, tuple) else docs
+        doc_items: list[tuple[str, Any]] = []
+        page = 1
+        while True:
+            # LightRAG caps page_size at 200.
+            items, total = await rag.doc_status.get_docs_paginated(page=page, page_size=200)
+            doc_items.extend(items)
+            if not items or len(doc_items) >= total:
+                break
+            page += 1
         files = sorted(
             {str(status.file_path) for _, status in doc_items if getattr(status, "file_path", None)}
         )

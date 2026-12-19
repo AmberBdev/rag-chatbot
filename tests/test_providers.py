@@ -9,8 +9,8 @@ from conftest import make_settings
 from pydantic import ValidationError
 
 from rag.config import Settings
+from rag.log import redact_secrets
 from rag.providers import get_llm, openrouter_headers, provider_summary
-from rag.utils import redact_secrets
 
 
 def test_get_llm_targets_openrouter(tmp_path: Path) -> None:

@@ -14,8 +14,8 @@ from rag.config import QUERY_MODES, QueryMode, Settings
 from rag.kg.engine import KGEngine, missing_storage_files
 from rag.kg.pages import load_chunk_pages
 from rag.kg.retriever import KGRetriever
+from rag.log import setup_logging
 from rag.providers import provider_summary
-from rag.utils import setup_logging
 
 app = typer.Typer(
     name="rag-cli",

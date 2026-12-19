@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 
 from langchain_core.chat_history import BaseChatMessageHistory
@@ -97,23 +98,27 @@ class MemoryStore:
         self.max_turns = max_turns
         self.max_tokens = max_tokens
         self._sessions: dict[str, SlidingWindowChatHistory] = {}
+        self._lock = threading.Lock()
 
     def get_history(self, session_id: str) -> SlidingWindowChatHistory:
         """Return (or create) the history object for a session."""
-        if session_id not in self._sessions:
-            self._sessions[session_id] = SlidingWindowChatHistory(
-                max_turns=self.max_turns,
-                max_tokens=self.max_tokens,
-            )
-        return self._sessions[session_id]
+        with self._lock:
+            history = self._sessions.get(session_id)
+            if history is None:
+                history = SlidingWindowChatHistory(
+                    max_turns=self.max_turns,
+                    max_tokens=self.max_tokens,
+                )
+                self._sessions[session_id] = history
+            return history
 
     def clear(self, session_id: str) -> None:
-        """Clear all messages for the given session_id."""
-        if session_id in self._sessions:
-            self._sessions[session_id].clear()
+        """Forget the session entirely."""
+        with self._lock:
+            self._sessions.pop(session_id, None)
 
     def turn_count(self, session_id: str) -> int:
         """Return number of remembered turns for a session."""
-        if session_id not in self._sessions:
-            return 0
-        return self._sessions[session_id].turn_count
+        with self._lock:
+            history = self._sessions.get(session_id)
+        return history.turn_count if history is not None else 0

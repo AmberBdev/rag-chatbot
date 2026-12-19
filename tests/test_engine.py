@@ -98,3 +98,40 @@ def test_errors_are_wrapped_and_chunks_resolved(engine: KGEngine) -> None:
     assert engine.get_chunk("c1") == {"content": "text of c1"}
     assert engine.get_chunk("nope") is None
     assert engine.ready
+
+
+class _FakeGraph:
+    def number_of_nodes(self) -> int:
+        return 7
+
+    def number_of_edges(self) -> int:
+        return 9
+
+
+class _FakeDocStatus:
+    """Paginates like LightRAG (page_size capped at 200)."""
+
+    def __init__(self, count: int) -> None:
+        self.docs = [
+            (f"doc-{i}", type("S", (), {"file_path": f"f{i}.md", "chunks_count": 2})())
+            for i in range(count)
+        ]
+
+    async def get_docs_paginated(self, *, page: int, page_size: int) -> tuple[list, int]:
+        start = (page - 1) * page_size
+        return self.docs[start : start + page_size], len(self.docs)
+
+
+def test_stats_reads_every_page_of_documents() -> None:
+    rag = type("R", (), {})()
+
+    async def _get_graph() -> _FakeGraph:
+        return _FakeGraph()
+
+    rag.chunk_entity_relation_graph = type("G", (), {"_get_graph": staticmethod(_get_graph)})()
+    rag.doc_status = _FakeDocStatus(450)
+    stats = asyncio.run(KGEngine._collect_stats(rag))
+    assert stats["doc_count"] == 450
+    assert stats["chunk_count"] == 900
+    assert len(stats["files"]) == 450
+    assert (stats["entity_count"], stats["relation_count"]) == (7, 9)

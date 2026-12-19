@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     # --- FastAPI backend / frontend serving ---
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
+    # Extra browser origins allowed to call the API (JSON list). Empty = same-origin
+    # only, which is all the bundled frontend needs.
+    api_cors_origins: list[str] = Field(default_factory=list)
     frontend_dir: Path = Path("frontend")
 
     @field_validator(

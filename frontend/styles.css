@@ -98,7 +98,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .chip-amber { background: var(--grad-amber); }
 .chip-pink { background: var(--grad-pink); }
 
-.muted { color: var(--muted); font-size: 0.88rem; }
 .warning {
   color: #b45309; background: #fffbeb; border: 1px solid #fde68a;
   border-radius: 10px; padding: 9px 12px; font-size: 0.85rem; line-height: 1.45;
@@ -128,14 +127,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   outline: none; border-color: #818cf8; background: #fff; box-shadow: var(--ring);
 }
 .sidebar input[type="range"] { width: 100%; accent-color: var(--primary); margin: 4px 0 2px; }
-.sidebar input[type="file"] { font-size: 0.85rem; color: var(--muted); }
-
-.file-input {
-  width: 100%; padding: 11px;
-  border: 1.5px dashed #c7d2fe; border-radius: 12px;
-  background: #eef2ff;
-}
-.file-input:hover { border-color: #818cf8; }
 
 .sidebar .row { display: flex; gap: 8px; margin-top: 10px; }
 .sidebar .row > * { flex: 1; min-width: 0; }
@@ -163,10 +154,6 @@ button.primary:hover:not(:disabled) {
 }
 button.block { display: flex; width: 100%; margin-top: 8px; }
 
-.btn-index { color: #4f46e5; border-color: #c7d2fe; background: #eef2ff; font-size: 0.85rem; white-space: nowrap; }
-.btn-index:hover:not(:disabled) { background: #e0e7ff; border-color: #a5b4fc; }
-.btn-danger-ghost { color: #b42318; border-color: #fecdc2; background: #fff5f3; font-size: 0.85rem; white-space: nowrap; }
-.btn-danger-ghost:hover:not(:disabled) { background: #fee4e2; border-color: #fda29b; }
 
 .icon-btn { padding: 7px; color: var(--faint); background: transparent; border-color: transparent; box-shadow: none; }
 .icon-btn:hover:not(:disabled) { color: var(--danger); background: #fef2f2; border-color: #fecdc2; transform: none; }
@@ -481,13 +468,6 @@ mark.citation-highlight {
   .citation-modal, .citation-dialog, .spinner { animation: none; }
 }
 
-/* rerank toggle */
-.sidebar label.toggle-row {
-  display: flex; align-items: center; gap: 9px;
-  margin-top: 14px; font-size: 0.85rem; font-weight: 650; color: #344054;
-  cursor: pointer;
-}
-.toggle-row input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer; flex: none; }
 .field-hint { font-size: 0.78rem; color: var(--faint); margin: 5px 0 0; line-height: 1.5; }
 
 /* rendered markdown answer view */

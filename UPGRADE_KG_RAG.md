@@ -635,3 +635,26 @@ Khác với bản kế hoạch:
 
 Đo trên máy này: nạp KG khoảng 20 giây, RSS khoảng 2,8–4 GB, một câu hỏi `mix` streaming hoàn chỉnh khoảng 18 giây.
 Sau khi chạy server, các file storage trong `data/kg_storage/` vẫn **trùng byte** với bản gốc (chỉ thêm `chunk_pages.json`).
+- `KGNotReadyError` và trạng thái "đang nạp KG" trả **HTTP 503** (không phải 409 như mục 6.9).
+- Không có thư mục `kg_prompts/` và `Question.md`: prompt entity-type chỉ cần khi build KG nên vẫn nằm bên
+  Build-knowledge-graph; câu hỏi kiểm thử nằm ở `eval/questions.jsonl`.
+- Module KG nằm trong package `src/rag/kg/` (`engine.py`, `retriever.py`, `models.py`, `pages.py`) thay vì
+  `kg_engine.py` / `kg_retriever.py`.
+
+### Dọn dẹp trước bàn giao
+
+| Thay đổi | Lý do |
+|---|---|
+| Tách dataclass KG sang `rag/kg/models.py`; gộp hai hàm làm sạch `<SEP>` thành `clean_graph_text` | `retriever.py` chỉ còn logic chuyển đổi; trước đó `context.py` và `routers/chat.py` có hai bản giống nhau |
+| `rag/utils.py` → `rag/log.py`; `_split_file_paths` → `_first_file_path` | Tên khớp nội dung |
+| Bỏ lớp retry `tenacity` trong `chain.py` (cả nhánh streaming) | `ChatOpenAI` đã retry `MAX_RETRIES` lần; hai lớp chồng nhau tạo tới 16 lần gọi cho một câu hỏi |
+| `ConversationStore` dùng `RLock` và `append_exchange()` ghi câu hỏi + trả lời trong một lần lưu; `MemoryStore` có khoá; bỏ `AppState.lock` dùng chung | Endpoint đồng bộ chạy trong threadpool, hai request cùng lúc có thể làm mất tin nhắn (có test tái hiện) |
+| CORS chuyển sang opt-in qua `API_CORS_ORIGINS` (mặc định tắt) | `allow_origins=["*"]` cho phép mọi website gọi API bằng API key trong `.env` |
+| `KGEngine.stats()` đọc hết các trang của `get_docs_paginated` | LightRAG giới hạn `page_size` 200, số tài liệu sẽ sai khi KG vượt 200 file |
+| Xoá CSS không còn dùng (khối upload/index cũ) | Dead code |
+
+Kiểm tra sau dọn dẹp: `pytest` 51 passed / 1 skipped, `ruff check` và `ruff format --check` sạch. Chạy thật với
+KG: `/api/status` = 40 / 5.460 / 42.120 / 103.386, RSS 2,9 GB; câu hỏi streaming có trích dẫn kèm trang, câu nối
+tiếp ("nó có gây độc thận không?") được viết lại thành câu về vancomycin, hội thoại được lưu, popup preview tô sáng
+đúng đoạn, response không có header `access-control-allow-origin`, tắt server finalize đủ 12 storage, file KG vẫn trùng
+byte với bản gốc.
