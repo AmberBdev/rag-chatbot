@@ -1,25 +1,33 @@
+# Python / uv
 .venv/
 __pycache__/
-*.pyc
-.DS_Store
-.env
-.env.*
-!.env.example
-.pytest_cache/
-.ruff_cache/
+*.py[cod]
 *.egg-info/
 build/
 dist/
-node_modules/
-*.log
 
-# Local data: source Markdown, knowledge graph (data/kg_storage/), conversations
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+
+# Secrets: only the templates are committed (also covers .env.bak-* backups)
+.env
+.env.*
+!.env.example
+
+# Local data (never committed):
+#   data/*.md              source Markdown used by the citation preview
+#   data/kg_storage/       LightRAG knowledge graph copied from Build-knowledge-graph (~1.8 GB)
+#                          + generated chunk_pages.json
+#   data/conversations.json
 data/
-*.db
 
-# Source PDFs never belong in git (the OCR Markdown lives in data/)
+# Source PDFs (OCR input for ocr_service/; their Markdown output lives in data/)
 *.pdf
 
-# Internal planning & generated eval report
-PLAN.md
+# Generated output
 eval/report.md
+*.log
+
+# OS
+.DS_Store
