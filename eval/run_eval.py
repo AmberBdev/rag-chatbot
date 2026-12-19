@@ -1,4 +1,9 @@
-"""Evaluation script measuring Hit Rate@K (semantic/keyword/hybrid), correctness, refusal rate, and latency."""
+"""Evaluate the knowledge-graph chatbot: Hit@K per LightRAG mode, correctness,
+refusal rate, latency and the 5-turn memory window.
+
+    uv run python -m eval.run_eval                     # full run -> eval/report.md
+    uv run python -m eval.run_eval --retrieval-only    # Hit@K only (no answer LLM)
+"""
 
 from __future__ import annotations
 
@@ -6,15 +11,17 @@ import argparse
 import json
 import statistics
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any
 
 from rag.chain import RAGChatbot
-from rag.config import Settings
-from rag.prompts import NOT_FOUND_MESSAGE
-from rag.retriever import build_retriever
-from rag.utils import setup_logging
+from rag.config import QUERY_MODES, Settings
+from rag.kg.engine import KGEngine
+from rag.kg.models import KGChunk
+from rag.kg.retriever import KGRetriever
+from rag.language import is_refusal
+from rag.log import setup_logging
 
 REFUSAL_MARKERS = (
     "không tìm thấy thông tin",
@@ -25,180 +32,161 @@ REFUSAL_MARKERS = (
     "not mentioned in the provided",
     "no information in the provided",
     "cannot find this information",
-    "do not have",
     "không có thông tin",
 )
 
 
 @dataclass
-class ModeEvalResult:
-    mode: str
+class EvalResult:
     llm_model: str
     embedding_model: str
-    hit_rate_semantic: float
-    hit_rate_keyword: float
-    hit_rate_hybrid: float
-    answer_correctness: float | None
-    refusal_rate: float | None
-    avg_retrieval_ms: float
-    avg_e2e_s: float | None
-    memory_5_turns_ok: bool | None
-
-
-def load_questions(path: Path) -> list[dict]:
-    items: list[dict] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                items.append(json.loads(line))
-    return items
-
-
-def _is_hit(docs, expected_source: str | None, expected_page: int | None) -> bool:
-    if not expected_source:
-        return False
-    for doc in docs:
-        src = str(doc.metadata.get("source", ""))
-        page = int(doc.metadata.get("page", -1))
-        if src == expected_source and (expected_page is None or page == expected_page):
-            return True
-    return False
-
-
-def _is_refusal(answer: str) -> bool:
-    low = answer.lower()
-    if NOT_FOUND_MESSAGE.lower() in low:
-        return True
-    return any(marker in low for marker in REFUSAL_MARKERS)
-
-
-def _keyword_match_ok(answer: str, expected_keywords: list[str]) -> bool:
-    if not expected_keywords:
-        return True
-    low = answer.lower()
-    hits = sum(1 for kw in expected_keywords if kw.lower() in low)
-    return hits >= max(1, (len(expected_keywords) + 1) // 2)
-
-
-def evaluate_mode(
-    mode: Literal["api", "local"],
-    questions: list[dict],
-    *,
-    retrieval_only: bool = False,
-) -> ModeEvalResult:
-    settings = Settings(mode=mode)
-    in_scope = [q for q in questions if q.get("in_scope", True)]
-    out_of_scope = [q for q in questions if not q.get("in_scope", True)]
-
-    hit_rates: dict[str, float] = {}
-    retrieval_latencies: list[float] = []
-
-    for rmode in ("semantic", "keyword", "hybrid"):
-        retriever = build_retriever(settings, retrieval_mode=rmode)
-        hits = 0
-        for item in in_scope:
-            t0 = time.perf_counter()
-            docs = retriever.invoke(item["question"])
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            if rmode == "hybrid":
-                retrieval_latencies.append(elapsed_ms)
-            if _is_hit(docs, item.get("expected_source"), item.get("expected_page")):
-                hits += 1
-        hit_rates[rmode] = hits / max(1, len(in_scope))
-
+    hit_rates: dict[str, float] = field(default_factory=dict)
+    retrieval_ms: dict[str, float] = field(default_factory=dict)
     answer_correctness: float | None = None
     refusal_rate: float | None = None
     avg_e2e_s: float | None = None
     memory_ok: bool | None = None
 
-    if not retrieval_only:
-        bot = RAGChatbot(settings, retrieval_mode="hybrid", check_local=(mode == "local"))
-        correct = 0
-        e2e_times: list[float] = []
 
-        for item in in_scope:
+def load_questions(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def is_hit(chunks: list[KGChunk], expected_source: str | None, expected_page: int | None) -> bool:
+    """True when a retrieved chunk comes from the expected file (and covers the page)."""
+    if not expected_source:
+        return False
+    for chunk in chunks:
+        if chunk.source != expected_source:
+            continue
+        if expected_page is None:
+            return True
+        if chunk.page is None:
+            continue
+        last = chunk.end_page if chunk.end_page is not None else chunk.page
+        if chunk.page <= expected_page <= last:
+            return True
+    return False
+
+
+def looks_like_refusal(answer: str) -> bool:
+    lowered = answer.lower()
+    return is_refusal(answer) or any(marker in lowered for marker in REFUSAL_MARKERS)
+
+
+def keywords_match(answer: str, expected_keywords: list[str]) -> bool:
+    if not expected_keywords:
+        return True
+    lowered = answer.lower()
+    hits = sum(1 for keyword in expected_keywords if keyword.lower() in lowered)
+    return hits >= max(1, (len(expected_keywords) + 1) // 2)
+
+
+def evaluate_retrieval(
+    engine: KGEngine, settings: Settings, questions: list[dict[str, Any]], result: EvalResult
+) -> None:
+    for mode in QUERY_MODES:
+        retriever = KGRetriever(engine, mode=mode, chunk_top_k=settings.kg_chunk_top_k)
+        hits, latencies = 0, []
+        for item in questions:
             t0 = time.perf_counter()
-            resp = bot.ask(item["question"], session_id=f"eval_in_{item['id']}")
-            e2e_times.append(time.perf_counter() - t0)
-            if _keyword_match_ok(resp.answer, item.get("expected_keywords") or []):
-                correct += 1
+            ctx = retriever.retrieve(item["question"])
+            latencies.append((time.perf_counter() - t0) * 1000.0)
+            hits += is_hit(ctx.chunks, item.get("expected_source"), item.get("expected_page"))
+        result.hit_rates[mode] = hits / max(1, len(questions))
+        result.retrieval_ms[mode] = statistics.mean(latencies) if latencies else 0.0
 
-        refused = 0
-        for item in out_of_scope:
-            t0 = time.perf_counter()
-            resp = bot.ask(item["question"], session_id=f"eval_out_{item['id']}")
-            e2e_times.append(time.perf_counter() - t0)
-            if _is_refusal(resp.answer):
-                refused += 1
 
-        # Multi-turn 7-turn memory check
-        session = "eval_memory_7"
-        for i in range(1, 8):
-            bot.ask(f"What is WAFFLED? (turn {i})", session_id=session)
-        memory_ok = bot.turn_count(session) == settings.max_history_turns
-
-        answer_correctness = correct / max(1, len(in_scope))
-        refusal_rate = refused / max(1, len(out_of_scope))
-        avg_e2e_s = statistics.mean(e2e_times) if e2e_times else 0.0
-
-    return ModeEvalResult(
-        mode=mode,
-        llm_model=settings.active_llm_model,
-        embedding_model=settings.active_embedding_model,
-        hit_rate_semantic=hit_rates["semantic"],
-        hit_rate_keyword=hit_rates["keyword"],
-        hit_rate_hybrid=hit_rates["hybrid"],
-        answer_correctness=answer_correctness,
-        refusal_rate=refusal_rate,
-        avg_retrieval_ms=statistics.mean(retrieval_latencies) if retrieval_latencies else 0.0,
-        avg_e2e_s=avg_e2e_s,
-        memory_5_turns_ok=memory_ok,
+def evaluate_answers(
+    engine: KGEngine,
+    settings: Settings,
+    in_scope: list[dict[str, Any]],
+    out_of_scope: list[dict[str, Any]],
+    result: EvalResult,
+) -> None:
+    retriever = KGRetriever(
+        engine, mode=settings.kg_query_mode, chunk_top_k=settings.kg_chunk_top_k
     )
+    bot = RAGChatbot(settings, retriever=retriever)
+    e2e: list[float] = []
+    correct = 0
+    for item in in_scope:
+        t0 = time.perf_counter()
+        response = bot.ask(item["question"], session_id=f"eval_in_{item['id']}")
+        e2e.append(time.perf_counter() - t0)
+        correct += keywords_match(response.answer, item.get("expected_keywords") or [])
+    refused = 0
+    for item in out_of_scope:
+        t0 = time.perf_counter()
+        response = bot.ask(item["question"], session_id=f"eval_out_{item['id']}")
+        e2e.append(time.perf_counter() - t0)
+        refused += looks_like_refusal(response.answer)
+
+    session = "eval_memory_7"
+    for turn in range(1, 8):
+        bot.ask(f"Kháng sinh là gì? (lượt {turn})", session_id=session)
+    result.memory_ok = bot.turn_count(session) == settings.max_history_turns
+    result.answer_correctness = correct / max(1, len(in_scope))
+    result.refusal_rate = refused / max(1, len(out_of_scope))
+    result.avg_e2e_s = statistics.mean(e2e) if e2e else 0.0
 
 
-def render_report(results: list[ModeEvalResult], total_questions: int) -> str:
+def render_report(result: EvalResult, total_questions: int) -> str:
+    def pct(value: float | None) -> str:
+        return f"{value:.1%}" if value is not None else "—"
+
+    memory = {True: "✅", False: "❌", None: "—"}[result.memory_ok]
     lines = [
-        "# Báo cáo đánh giá RAG PDF Chatbot",
+        "# Báo cáo đánh giá Knowledge-Graph RAG Chatbot",
         "",
-        f"- Tổng số câu hỏi đánh giá: **{total_questions}**",
+        f"- Tổng số câu hỏi: **{total_questions}**",
+        f"- LLM: `{result.llm_model}` · Embedding KG: `{result.embedding_model}`",
         "",
-        "## So sánh API vs Local",
+        "## Truy xuất (Hit@K theo file + trang)",
         "",
-        "| Mode | LLM | Embedding | Hit@K Semantic | Hit@K Keyword | Hit@K Hybrid | Correctness | Refusal Rate | Retrieval (ms) | E2E (s) | 5-Turn Memory |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|:---:|",
+        "| Mode | Hit@K | Độ trễ truy xuất (ms) |",
+        "|---|---:|---:|",
     ]
-    for r in results:
-        corr = f"{r.answer_correctness:.1%}" if r.answer_correctness is not None else "—"
-        ref = f"{r.refusal_rate:.1%}" if r.refusal_rate is not None else "—"
-        e2e = f"{r.avg_e2e_s:.2f}" if r.avg_e2e_s is not None else "—"
-        mem = "✅" if r.memory_5_turns_ok else ("❌" if r.memory_5_turns_ok is False else "—")
-        lines.append(
-            f"| {r.mode} | `{r.llm_model}` | `{r.embedding_model}` | "
-            f"{r.hit_rate_semantic:.1%} | {r.hit_rate_keyword:.1%} | {r.hit_rate_hybrid:.1%} | "
-            f"{corr} | {ref} | {r.avg_retrieval_ms:.1f} | {e2e} | {mem} |"
-        )
-    lines.append("")
+    for mode, rate in result.hit_rates.items():
+        lines.append(f"| `{mode}` | {rate:.1%} | {result.retrieval_ms[mode]:.0f} |")
+    e2e = f"{result.avg_e2e_s:.2f}" if result.avg_e2e_s is not None else "—"
+    lines += [
+        "",
+        "## Trả lời",
+        "",
+        "| Correctness | Refusal rate | E2E (s) | Bộ nhớ 5 lượt |",
+        "|---:|---:|---:|:---:|",
+        f"| {pct(result.answer_correctness)} | {pct(result.refusal_rate)} | {e2e} | {memory} |",
+        "",
+    ]
     return "\n".join(lines)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run RAG evaluation and generate eval/report.md")
+    parser = argparse.ArgumentParser(description="Evaluate the KG chatbot -> eval/report.md")
     parser.add_argument("--questions", type=Path, default=Path("eval/questions.jsonl"))
     parser.add_argument("--output", type=Path, default=Path("eval/report.md"))
-    parser.add_argument("--mode", choices=["api", "local", "both"], default="api")
-    parser.add_argument("--retrieval-only", action="store_true", help="Only benchmark retrieval Hit@K.")
+    parser.add_argument("--retrieval-only", action="store_true", help="Only benchmark Hit@K.")
     args = parser.parse_args()
 
-    setup_logging("INFO")
+    settings = Settings()
+    setup_logging(settings.log_level)
     questions = load_questions(args.questions)
-    modes: list[Literal["api", "local"]] = ["api", "local"] if args.mode == "both" else [args.mode]
+    in_scope = [q for q in questions if q.get("in_scope", True)]
+    out_of_scope = [q for q in questions if not q.get("in_scope", True)]
 
-    results: list[ModeEvalResult] = []
-    for m in modes:
-        results.append(evaluate_mode(m, questions, retrieval_only=args.retrieval_only))
+    result = EvalResult(settings.openrouter_llm_model, settings.kg_embedding_model)
+    engine = KGEngine(settings)
+    engine.start()
+    try:
+        evaluate_retrieval(engine, settings, in_scope, result)
+        if not args.retrieval_only:
+            evaluate_answers(engine, settings, in_scope, out_of_scope, result)
+    finally:
+        engine.close()
 
-    report = render_report(results, len(questions))
+    report = render_report(result, len(questions))
     args.output.write_text(report, encoding="utf-8")
     print(report)
     print(f"Đã lưu báo cáo tại: {args.output}")

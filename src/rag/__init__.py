@@ -1,3 +1,1 @@
-"""RAG PDF Chatbot package powered by LangChain."""
-
-__version__ = "0.1.0"
+"""Knowledge-graph RAG chatbot core (LightRAG retrieval + LangChain answering)."""

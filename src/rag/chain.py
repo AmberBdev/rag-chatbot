@@ -1,65 +1,79 @@
-"""LCEL RAG chain with 5-turn sliding-window memory, question rewriting, streaming, and citations."""
+"""Conversational knowledge-graph RAG chatbot.
+
+Pipeline per question: rewrite the follow-up into a standalone query using the
+last turns of the conversation, retrieve entities/relations/chunks from the
+LightRAG knowledge graph, then answer with the grounded QA prompt (sync or
+streamed) and attach page-level citations.
+
+Transient API errors (429, 5xx, timeouts) are retried by the OpenAI client
+itself (``MAX_RETRIES``, see :func:`rag.providers.get_llm`), so this module does
+not add a second retry layer.
+"""
 
 from __future__ import annotations
 
 import logging
-import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Iterator, Literal
+from typing import Any, Literal, Protocol
 
-from langchain_core.documents import Document
-from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.retrievers import BaseRetriever
-from tenacity import retry, stop_after_attempt, wait_exponential
 
-from rag.citations import Citation, extract_citations, format_context
+from rag.citations import Citation, extract_citations
 from rag.config import Settings
-from rag.memory import MemoryStore
-from rag.prompts import (
-    NOT_FOUND_MESSAGE,
-    NOT_FOUND_MESSAGE_EN,
-    build_qa_prompt,
-    build_rewrite_prompt,
-)
-from rag.providers import get_embeddings, get_llm
-from rag.retriever import build_retriever
+from rag.context import format_context
+from rag.kg.models import KGContext, KGEntity, KGRelation
+from rag.language import is_refusal, language_instruction, not_found_message
+from rag.memory import MemoryStore, SlidingWindowChatHistory
+from rag.prompts import build_qa_prompt, build_rewrite_prompt
+from rag.providers import get_llm
 
 logger = logging.getLogger("rag.chain")
 
-_VI_DIACRITIC_RE = re.compile(
-    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
-    re.IGNORECASE,
-)
-_VI_UNACCENTED_WORDS = frozenset(
-    {"khong", "nhung", "trong", "cua", "cho", "voi", "nhu", "the", "nao", "bao", "nhieu", "tai", "lieu", "la", "gi"}
-)
+
+class ContextRetriever(Protocol):
+    """Anything that turns a standalone question into a :class:`KGContext`."""
+
+    def retrieve(self, query: str) -> KGContext: ...
 
 
-def _is_vietnamese(text: str) -> bool:
-    """Return True if the text appears to be Vietnamese (accented or unaccented)."""
-    if _VI_DIACRITIC_RE.search(text):
-        return True
-    words = set(re.findall(r"[a-z]+", text.lower()))
-    return len(words & _VI_UNACCENTED_WORDS) >= 2
+@dataclass
+class RAGResponse:
+    """Complete result of one chatbot turn."""
+
+    answer: str
+    citations: list[Citation] = field(default_factory=list)
+    entities: list[KGEntity] = field(default_factory=list)
+    relations: list[KGRelation] = field(default_factory=list)
+    standalone_question: str = ""
+    turn_count: int = 0
+    max_turns: int = 5
 
 
-def _select_not_found_message(question: str) -> str:
-    """Return Vietnamese or English not-found message matching the user's question language."""
-    return NOT_FOUND_MESSAGE if _is_vietnamese(question) else NOT_FOUND_MESSAGE_EN
+@dataclass
+class StreamEvent:
+    """Event yielded by :meth:`RAGChatbot.stream` for UI/CLI streaming."""
+
+    type: Literal["token", "done"]
+    token: str = ""
+    response: RAGResponse | None = None
 
 
-def _language_instruction(question: str) -> str:
-    """Return an explicit positive language instruction for the QA prompt."""
-    if _is_vietnamese(question):
-        return "Luôn trả lời hoàn toàn bằng tiếng Việt tự nhiên, chuẩn dấu và chính tả."
-    return "Always answer strictly in clear, natural English."
+@dataclass
+class _Turn:
+    question: str
+    history: SlidingWindowChatHistory
+    chat_history: list[BaseMessage]
+    standalone_question: str
+    context: KGContext
 
 
-def _format_history_for_rewrite(chat_history: list[BaseMessage], max_chars_per_msg: int = 280) -> str:
-    """Format recent chat history into a compact plain-text transcript for query rewriting."""
+def format_history_for_rewrite(
+    chat_history: list[BaseMessage], max_chars_per_msg: int = 280
+) -> str:
+    """Compact plain-text transcript of recent turns for query rewriting."""
     lines: list[str] = []
     for msg in chat_history:
         role = "User" if isinstance(msg, HumanMessage) else "Assistant"
@@ -70,220 +84,118 @@ def _format_history_for_rewrite(chat_history: list[BaseMessage], max_chars_per_m
     return "\n".join(lines)
 
 
-@dataclass
-class RAGResponse:
-    """Complete result returned by RAGChatbot.ask()."""
-
-    answer: str
-    citations: list[Citation] = field(default_factory=list)
-    standalone_question: str = ""
-    retrieved_docs: list[Document] = field(default_factory=list)
-    turn_count: int = 0
-    max_turns: int = 5
-
-
-@dataclass
-class StreamEvent:
-    """Event yielded by RAGChatbot.stream() for UI/CLI streaming."""
-
-    type: Literal["token", "done"]
-    token: str = ""
-    response: RAGResponse | None = None
-
-
 class RAGChatbot:
-    """High-level conversational RAG chatbot supporting API and Local modes."""
+    """High-level conversational chatbot over the knowledge graph."""
 
     def __init__(
         self,
         settings: Settings,
         *,
+        retriever: ContextRetriever,
         llm: BaseChatModel | None = None,
-        retriever: BaseRetriever | None = None,
-        embeddings: Embeddings | None = None,
         memory_store: MemoryStore | None = None,
-        retrieval_mode: Literal["hybrid", "semantic", "keyword"] | None = None,
-        source_filter: str | None = None,
-        check_local: bool = False,
     ) -> None:
         self.settings = settings
-        self.llm = llm if llm is not None else get_llm(settings, check_local=check_local)
-        if retriever is not None:
-            self.retriever = retriever
-        else:
-            emb = embeddings if embeddings is not None else get_embeddings(settings, check_local=check_local)
-            self.retriever = build_retriever(
-                settings,
-                embeddings=emb,
-                retrieval_mode=retrieval_mode,
-                source_filter=source_filter,
+        self.retriever = retriever
+        self.llm = llm if llm is not None else get_llm(settings)
+        self.memory = (
+            memory_store
+            if memory_store is not None
+            else MemoryStore(
+                max_turns=settings.max_history_turns,
+                max_tokens=settings.max_history_tokens,
             )
-
-        self.memory = memory_store if memory_store is not None else MemoryStore(
-            max_turns=settings.max_history_turns,
-            max_tokens=settings.max_history_tokens,
         )
         self._rewrite_chain = build_rewrite_prompt() | self.llm | StrOutputParser()
         self._qa_chain = build_qa_prompt() | self.llm | StrOutputParser()
 
-    def _invoke_with_retry(self, chain, payload: dict) -> str:
-        @retry(
-            stop=stop_after_attempt(max(1, self.settings.max_retries + 1)),
-            wait=wait_exponential(multiplier=1, min=1, max=16),
-            reraise=True,
-        )
-        def _call() -> str:
-            return str(chain.invoke(payload))
-
-        return _call()
-
-    def _rewrite_question(self, question: str, chat_history: list[BaseMessage]) -> str:
-        """Rewrite a follow-up question into a standalone query when history is present."""
-        if not chat_history:
-            return question
-        try:
-            history_text = _format_history_for_rewrite(chat_history)
-            rewritten = self._invoke_with_retry(
-                self._rewrite_chain,
-                {"history_text": history_text, "question": question},
-            ).strip()
-            # Guard against multi-line rambling; keep only the first non-empty line.
-            first_line = next((ln.strip() for ln in rewritten.splitlines() if ln.strip()), "")
-            return first_line or question
-        except Exception as exc:
-            logger.warning("Rewrite câu hỏi thất bại (%s); dùng câu hỏi gốc.", exc)
-            return question
+    # --- memory helpers --------------------------------------------------------
 
     def clear_history(self, session_id: str = "default") -> None:
-        """Clear remembered conversation turns for the given session."""
+        """Forget remembered turns for a session."""
         self.memory.clear(session_id)
 
     def turn_count(self, session_id: str = "default") -> int:
-        """Return number of remembered turns (0..max_history_turns) for a session."""
+        """Number of remembered turns (0..max_history_turns) for a session."""
         return self.memory.turn_count(session_id)
 
-    def ask(self, question: str, *, session_id: str = "default") -> RAGResponse:
-        """Answer a user question synchronously and update the 5-turn session memory."""
+    # --- pipeline steps ----------------------------------------------------------
+
+    def _rewrite_question(self, question: str, chat_history: list[BaseMessage]) -> str:
+        """Rewrite a follow-up question into a standalone query when history exists."""
+        if not chat_history:
+            return question
+        try:
+            rewritten = self._rewrite_chain.invoke(
+                {
+                    "history_text": format_history_for_rewrite(chat_history),
+                    "question": question,
+                }
+            ).strip()
+        except Exception as exc:
+            logger.warning("Rewrite câu hỏi thất bại (%s); dùng câu hỏi gốc.", exc)
+            return question
+        # Guard against multi-line rambling; keep only the first non-empty line.
+        first_line = next((ln.strip() for ln in rewritten.splitlines() if ln.strip()), "")
+        return first_line or question
+
+    def _start_turn(self, question: str, session_id: str) -> _Turn:
         question = question.strip()
-        history_obj = self.memory.get_history(session_id)
-        chat_history = history_obj.get_trimmed_messages()
+        history = self.memory.get_history(session_id)
+        chat_history = history.get_trimmed_messages()
+        standalone = self._rewrite_question(question, chat_history)
+        context = self.retriever.retrieve(standalone)
+        return _Turn(question, history, chat_history, standalone, context)
 
-        standalone_q = self._rewrite_question(question, chat_history)
-        docs = self.retriever.invoke(standalone_q)
+    def _qa_payload(self, turn: _Turn) -> dict[str, Any]:
+        return {
+            "context": format_context(turn.context),
+            "language_instruction": language_instruction(turn.question),
+            "chat_history": turn.chat_history,
+            "question": turn.standalone_question,
+        }
 
-        if not docs:
-            not_found = _select_not_found_message(question)
-            history_obj.add_turn(question, not_found)
-            return RAGResponse(
-                answer=not_found,
-                citations=[],
-                standalone_question=standalone_q,
-                retrieved_docs=[],
-                turn_count=history_obj.turn_count,
-                max_turns=self.settings.max_history_turns,
-            )
-
-        context = format_context(docs)
-        citations = extract_citations(docs)
-
-        answer = self._invoke_with_retry(
-            self._qa_chain,
-            {
-                "context": context,
-                "language_instruction": _language_instruction(question),
-                "chat_history": chat_history,
-                "question": standalone_q,
-            },
-        ).strip()
-
-        if (
-            NOT_FOUND_MESSAGE.lower() in answer.lower()
-            or NOT_FOUND_MESSAGE_EN.lower() in answer.lower()
-        ):
-            citations = []
-
-        history_obj.add_turn(question, answer)
-
+    def _finish_turn(self, turn: _Turn, answer: str, *, grounded: bool) -> RAGResponse:
+        turn.history.add_turn(turn.question, answer)
+        show_sources = grounded and not is_refusal(answer)
+        ctx = turn.context
         return RAGResponse(
             answer=answer,
-            citations=citations,
-            standalone_question=standalone_q,
-            retrieved_docs=docs,
-            turn_count=history_obj.turn_count,
+            citations=extract_citations(ctx.chunks) if show_sources else [],
+            entities=ctx.entities[: self.settings.kg_display_entities] if show_sources else [],
+            relations=ctx.relations[: self.settings.kg_display_relations] if show_sources else [],
+            standalone_question=turn.standalone_question,
+            turn_count=turn.history.turn_count,
             max_turns=self.settings.max_history_turns,
         )
 
+    # --- public API ---------------------------------------------------------------
+
+    def ask(self, question: str, *, session_id: str = "default") -> RAGResponse:
+        """Answer synchronously and update the session memory."""
+        turn = self._start_turn(question, session_id)
+        if turn.context.is_empty:
+            return self._finish_turn(turn, not_found_message(turn.question), grounded=False)
+        answer = self._qa_chain.invoke(self._qa_payload(turn)).strip()
+        return self._finish_turn(turn, answer, grounded=True)
+
     def stream(self, question: str, *, session_id: str = "default") -> Iterator[StreamEvent]:
-        """Stream answer tokens incrementally, then yield a final 'done' StreamEvent."""
-        question = question.strip()
-        history_obj = self.memory.get_history(session_id)
-        chat_history = history_obj.get_trimmed_messages()
-
-        standalone_q = self._rewrite_question(question, chat_history)
-        docs = self.retriever.invoke(standalone_q)
-
-        if not docs:
-            not_found = _select_not_found_message(question)
-            yield StreamEvent(type="token", token=not_found)
-            history_obj.add_turn(question, not_found)
+        """Stream answer tokens, then yield one final ``done`` event."""
+        turn = self._start_turn(question, session_id)
+        if turn.context.is_empty:
+            refusal = not_found_message(turn.question)
+            yield StreamEvent(type="token", token=refusal)
             yield StreamEvent(
-                type="done",
-                response=RAGResponse(
-                    answer=not_found,
-                    citations=[],
-                    standalone_question=standalone_q,
-                    retrieved_docs=[],
-                    turn_count=history_obj.turn_count,
-                    max_turns=self.settings.max_history_turns,
-                ),
+                type="done", response=self._finish_turn(turn, refusal, grounded=False)
             )
             return
 
-        context = format_context(docs)
-        citations = extract_citations(docs)
-
-        payload = {
-            "context": context,
-            "language_instruction": _language_instruction(question),
-            "chat_history": chat_history,
-            "question": standalone_q,
-        }
-
         chunks: list[str] = []
-        max_attempts = max(1, self.settings.max_retries + 1)
-        for attempt in range(1, max_attempts + 1):
-            try:
-                for token in self._qa_chain.stream(payload):
-                    text = str(token)
-                    if text:
-                        chunks.append(text)
-                        yield StreamEvent(type="token", token=text)
-                break
-            except Exception as exc:
-                if chunks or attempt >= max_attempts:
-                    raise
-                logger.warning(
-                    "Stream thất bại trước token đầu (lần %d/%d): %s; thử lại...",
-                    attempt,
-                    max_attempts,
-                    exc,
-                )
+        for token in self._qa_chain.stream(self._qa_payload(turn)):
+            text = str(token)
+            if text:
+                chunks.append(text)
+                yield StreamEvent(type="token", token=text)
 
         answer = "".join(chunks).strip()
-        if (
-            NOT_FOUND_MESSAGE.lower() in answer.lower()
-            or NOT_FOUND_MESSAGE_EN.lower() in answer.lower()
-        ):
-            citations = []
-
-        history_obj.add_turn(question, answer)
-
-        response = RAGResponse(
-            answer=answer,
-            citations=citations,
-            standalone_question=standalone_q,
-            retrieved_docs=docs,
-            turn_count=history_obj.turn_count,
-            max_turns=self.settings.max_history_turns,
-        )
-        yield StreamEvent(type="done", response=response)
+        yield StreamEvent(type="done", response=self._finish_turn(turn, answer, grounded=True))

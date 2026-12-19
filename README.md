@@ -1,46 +1,61 @@
-# 📚 RAG PDF Chatbot (LangChain)
+# 🧠 Knowledge-Graph RAG Chatbot (LightRAG + OpenRouter)
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)
-![LangChain](https://img.shields.io/badge/LangChain-1.x-1C3C3C?logo=langchain&logoColor=white)
-![ChromaDB](https://img.shields.io/badge/Vector%20DB-Chroma-orange)
-![Streamlit](https://img.shields.io/badge/Web%20UI-Streamlit-FF4B4B?logo=streamlit&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)
+![LightRAG](https://img.shields.io/badge/Retrieval-LightRAG%20KG-6f42c1)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![Tests](https://img.shields.io/badge/Tests-pytest%20%7C%20ruff-brightgreen)
 
-Hệ thống chatbot hỏi–đáp dựa trên nội dung tài liệu PDF theo kiến trúc **RAG (Retrieval-Augmented Generation)** xây dựng bằng **LangChain**. Hỗ trợ chuyển đổi linh hoạt giữa **API Mode** (Google Gemini, OpenAI, Anthropic) và **Local Mode** (Ollama, HuggingFace) chỉ qua file `.env`, tích hợp **Hybrid Retrieval (Semantic + BM25 tiếng Việt)**, **bộ nhớ hội thoại cửa sổ trượt 5 lượt**, **quản lý đa hội thoại**, **streaming** và **trích dẫn nguồn chính xác đến từng trang**.
+Chatbot hỏi–đáp trên bộ tài liệu **Dược lý học & Kháng sinh lâm sàng** (40 tài liệu Markdown OCR).
+Phần truy xuất dùng **knowledge graph** do dự án
+[Build-knowledge-graph](../Build-knowledge-graph) xây sẵn bằng LightRAG
+(40 tài liệu, 5.460 chunk, 42.120 thực thể, 103.386 quan hệ). Chatbot tự sinh câu trả lời
+bằng LLM qua OpenRouter, có bộ nhớ hội thoại 5 lượt, streaming và trích dẫn chính xác đến từng trang.
 
-> 📖 Xem tài liệu đặc tả kỹ thuật chi tiết tại **[SPEC.md](SPEC.md)**.
-
----
-
-## ✨ Tính năng nổi bật
-
-- **Chuyển đổi API ↔ Local không sửa code**: Hỗ trợ `MODE=api` (`google`, `openai`, `anthropic`) và `MODE=local` (`ollama`, `huggingface`).
-- **Cô lập Vector Store theo Embedding Model**: Mỗi cặp `(mode, provider, embedding_model)` lưu tại một collection riêng trong `data/vectorstore/<collection_id>/`, tránh xung đột vector khi đổi model.
-- **Ingestion tăng dần (Incremental)**: Quét đệ quy thư mục PDF bằng PyMuPDF, tự động loại header/footer lặp, chuẩn hóa Unicode NFC, dùng manifest SHA-256 để chỉ index file mới/thay đổi và xóa vector của file bị gỡ.
-- **Hybrid Retrieval (RRF + Relevance Gate)**: Kết hợp Chroma MMR/Similarity + `BM25Plus` (tối ưu recall tiếng Việt có dấu/không dấu) qua Weighted Reciprocal Rank Fusion, có cổng lọc độ liên quan (`MIN_RELEVANCE_SCORE`), lọc theo file/chủ đề và tùy chọn Cross-Encoder Rerank (`BAAI/bge-reranker-v2-m3`).
-- **Bộ nhớ hội thoại 5 lượt & Query Rewriting**: Cửa sổ trượt giữ tối đa 5 lượt hỏi–đáp gần nhất (tự cắt thêm theo ngân sách token), tự động viết lại câu hỏi nối tiếp thành truy vấn độc lập trước khi tìm kiếm.
-- **Bám sát tài liệu & Trích dẫn nguồn**: Từ chối rõ ràng khi tài liệu không có thông tin; luôn trả kèm `[tên_file – trang X]` và đoạn trích ngắn. Phòng chống Prompt Injection cơ bản và tự động che API key trong log.
-- **Đầy đủ CLI & Web UI**: Giao diện dòng lệnh (`Typer`) và giao diện Web (`Streamlit`) hỗ trợ streaming token, upload PDF trực tiếp và lưu trữ bền vững nhiều cuộc trò chuyện (`data/conversations.json`).
+Dự án trước đây là naive RAG (Qdrant + BM25). Lịch sử chuyển đổi nằm trong `UPGRADE_KG_RAG.md`.
 
 ---
 
-## 🏗️ Kiến trúc tổng quan
+## ✨ Tính năng
+
+- **Truy xuất trên đồ thị tri thức (LightRAG)**: các mode `mix` (mặc định: đồ thị + vector chunk),
+  `local` (theo thực thể), `global` (theo quan hệ), `hybrid` (local + global) và `naive` (chỉ vector chunk).
+  LightRAG chỉ làm phần truy xuất (`aquery_data`); chatbot tự sinh câu trả lời.
+- **Trích dẫn theo trang**: số trang của từng chunk được suy ra từ heading `## Trang N` / `## Page N`
+  của tài liệu gốc (5.460/5.460 chunk) và lưu cache ở `data/kg_storage/chunk_pages.json`.
+  Chunk phủ nhiều trang hiển thị dạng `trang 12–13`.
+- **Hiển thị thực thể & quan hệ đã dùng** dưới mỗi câu trả lời (gập/mở được), kèm nút
+  "Xem trên đồ thị". Bấm vào tên thực thể sẽ mở vùng lân cận của nó trên đồ thị.
+- **Tab "Đồ thị tri thức"**: tìm thực thể, chọn độ sâu và số nút tối đa, xem tổng quan các thực thể
+  nhiều liên kết nhất, bấm nút/cạnh để xem mô tả và nguồn tài liệu, bấm đúp để mở rộng.
+  Link trực tiếp: `/#graph` (tổng quan) hoặc `/#graph=Vancomycin`. Tab này chỉ đọc đồ thị trong RAM,
+  không gọi LLM hay embedding nên không tốn phí.
+- **Bộ nhớ 5 lượt & viết lại câu hỏi**: câu hỏi nối tiếp ("nó có gây độc thận không") được viết lại
+  thành câu độc lập trước khi truy xuất.
+- **Bám sát tài liệu**: từ chối rõ ràng khi không có thông tin, bỏ qua lệnh nằm trong tài liệu,
+  che API key trong log.
+- **Popup xem trích dẫn**: render trang Markdown gốc, tô vàng đúng đoạn chunk được trích (chunk của
+  LightRAG là nguyên văn Markdown gốc, nên đoạn tô sáng khớp chính xác).
+- **Web UI + REST/SSE API + CLI** dùng chung một core.
+
+---
+
+## 🏗 Kiến trúc
 
 ```text
-                ┌──────────────── INGESTION (offline) ────────────────┐
- PDF files ──►  PyMuPDF ──► Clean (NFC) ──► Split ──► Embeddings ──► Chroma + BM25
-                                                          ▲          (+ manifest.json)
-                                         (API hoặc Local theo .env)
-
-                ┌──────────────── QUERY (online) ─────────────────────┐
- Câu hỏi ──► (Rewrite theo 5 lượt chat) ──► Hybrid Retriever (RRF) ──► Prompt + <context>
-                                            (Chroma MMR + Gate + BM25)         │
-                                                                               ▼
-                                                                    LLM (API hoặc Local)
-                                                                               │
-                                                                               ▼
-                                                              Câu trả lời + Nguồn [file – trang]
+Câu hỏi ──► Rewrite theo 5 lượt chat (LLM)
+        ──► KGRetriever ──► LightRAG.aquery_data(mode)          [src/lightrag, vendored]
+                              ├─ keywords high/low level (LLM)
+                              ├─ entities   ← vdb_entities + graph
+                              ├─ relations  ← vdb_relationships + graph
+                              └─ chunks     ← vdb_chunks + chunk của entity/relation
+        ──► format_context: [Thực thể] + [Quan hệ] + [Đoạn tài liệu [n] (file, trang)]
+        ──► Prompt QA grounded ──► LLM OpenRouter (streaming SSE)
+        ──► Citations (chunk_pages.json) + thực thể/quan hệ ──► UI / CLI
 ```
+
+LightRAG chạy trên **một event loop riêng ở thread nền** (`rag.kg.engine.KGEngine`) vì storage của
+nó gắn với loop đã khởi tạo, còn backend FastAPI và CLI là đồng bộ. Chatbot mở KG ở chế độ chỉ đọc:
+không insert/delete, tắt LLM cache, nên file trong `data/kg_storage/` không bị sửa.
 
 ---
 
@@ -48,177 +63,170 @@ Hệ thống chatbot hỏi–đáp dựa trên nội dung tài liệu PDF theo k
 
 ```text
 .
-├── app/
-│   ├── cli.py                 # CLI (Typer): status, ingest, ask, chat
-│   └── streamlit_app.py       # Web UI (Streamlit) + Streaming + Multi-conversation
-├── src/rag/
-│   ├── config.py              # Settings tập trung (pydantic-settings)
-│   ├── providers.py           # Factory get_llm() / get_embeddings() (API & Local)
-│   ├── ingestion.py           # Load PDF -> Clean -> Split -> Batch Embed -> BM25 sync
-│   ├── vectorstore.py         # Quản lý Chroma collection & SHA-256 manifest
-│   ├── retriever.py           # HybridRetriever (Chroma MMR + BM25Plus + RRF + Gate + Rerank)
-│   ├── memory.py              # SlidingWindowChatHistory (5 lượt / 2000 tokens)
-│   ├── prompts.py             # Prompt rewrite (few-shot) & QA grounded prompt
-│   ├── chain.py               # LCEL RAGChatbot (ask & stream)
-│   ├── citations.py           # Khử trùng lặp nguồn & định dạng trích dẫn
-│   ├── conversations.py       # Lưu trữ đa hội thoại bền vững (JSON atomic write)
-│   └── utils.py               # Logging + secret redaction, SHA-256, NFC, strip_accents
-├── eval/
-│   ├── questions.jsonl        # Bộ 22 câu hỏi đánh giá (in-scope & out-of-scope)
-│   ├── run_eval.py            # Script benchmark Hit@K, Correctness, Refusal, Latency
-│   └── report.md              # Báo cáo kết quả đánh giá
-├── tests/                     # 22 unit & integration tests (chạy hoàn toàn offline)
-├── .env.example               # Mẫu cấu hình môi trường
-├── pyproject.toml
-├── requirements.txt
-├── SPEC.md                    # Tài liệu đặc tả dự án chi tiết
-└── PLAN.md                    # Kế hoạch triển khai theo từng Phase
+├── backend/                    # FastAPI backend + CLI
+│   ├── main.py                 # create_app(): lifespan nạp KG nền, routers, phục vụ frontend/
+│   ├── state.py                # AppState: KGEngine dùng chung, hội thoại, bộ nhớ, cache LLM
+│   ├── schemas.py              # Request/response models
+│   ├── cli.py                  # rag-cli: status, build-pages, ask, chat
+│   ├── errors.py               # Map lỗi KG → HTTP (503 khi KG đang nạp, 502 khi truy vấn lỗi)
+│   └── routers/                # meta, conversations, chat (SSE), documents (preview), graph (explorer)
+├── frontend/                   # HTML/CSS/JS thuần, không cần build
+│   ├── app.js                  # Chat, hội thoại, trích dẫn
+│   ├── graph.js                # Tab đồ thị tri thức
+│   └── vendor/vis-network.min.js  # vis-network 9.1.9 (Apache-2.0/MIT), nạp khi mở tab đồ thị
+├── src/
+│   ├── rag/
+│   │   ├── config.py           # Settings (pydantic-settings, biến KG_*)
+│   │   ├── kg/
+│   │   │   ├── engine.py       # KGEngine: vòng đời LightRAG, event loop riêng, query_data/stats/subgraph
+│   │   │   ├── graph_view.py   # Subgraph LightRAG → JSON gọn cho trình xem đồ thị
+│   │   │   ├── models.py       # KGContext/KGEntity/KGRelation/KGChunk + clean_graph_text (<SEP>)
+│   │   │   ├── retriever.py    # KGRetriever: kết quả aquery_data → KGContext (kèm số trang)
+│   │   │   └── pages.py        # Số trang cho chunk (## Trang N / ## Page N) + cache
+│   │   ├── chain.py            # RAGChatbot: rewrite → retrieve → answer (ask/stream)
+│   │   ├── context.py          # Định dạng ngữ cảnh 3 phần cho prompt
+│   │   ├── citations.py        # Citation, khử trùng lặp, nhãn trang
+│   │   ├── prompts.py          # Prompt rewrite (few-shot dược lý) & QA grounded
+│   │   ├── language.py         # Nhận diện tiếng Việt/Anh, câu từ chối
+│   │   ├── memory.py           # Cửa sổ trượt 5 lượt / 2000 tokens (thread-safe)
+│   │   ├── conversations.py    # Lưu đa hội thoại (JSON atomic write, khoá RLock)
+│   │   ├── markdown.py         # Renderer Markdown an toàn + highlight cân bằng thẻ
+│   │   ├── preview.py          # Popup xem trang được trích dẫn
+│   │   ├── providers.py        # ChatOpenAI qua OpenRouter
+│   │   └── log.py              # Logging + che API key
+│   └── lightrag/               # Bản copy thư viện LightRAG 1.5.7 từ Build-knowledge-graph (MIT, xem LICENSE)
+├── eval/                       # questions.jsonl + run_eval.py (Hit@K theo mode, correctness, refusal)
+├── tests/                      # Unit/API tests offline + 1 integration test (opt-in)
+├── data/                       # (gitignored) tài liệu .md, kg_storage/, conversations.json
+├── .env.example
+└── pyproject.toml
+```
+
+`src/lightrag/` là bản copy thư viện của fork, bỏ phần server/WebUI (`api/`), `tools/`, `evaluation/`.
+Ruff không lint thư mục này để giữ nguyên code gốc.
+
+---
+
+## 🚀 Cài đặt và chạy
+
+### 1. Cài dependencies
+
+```bash
+cd rag-chatbot
+uv sync
+```
+
+### 2. Cấu hình `.env`
+
+```bash
+cp .env.example .env     # rồi điền OPENROUTER_API_KEY=sk-or-v1-...
+```
+
+| Biến | Mặc định | Ghi chú |
+|---|---|---|
+| `OPENROUTER_API_KEY` | — | **Bắt buộc**: dùng cho LLM trả lời, LLM trích keyword và embedding truy vấn |
+| `OPENROUTER_LLM_MODEL` | `anthropic/claude-haiku-5.5` | LLM trả lời |
+| `KG_KEYWORD_LLM_MODEL` | (trống = LLM trả lời) | LLM trích keyword trước mỗi truy vấn |
+| `KG_EMBEDDING_MODEL` / `KG_EMBEDDING_DIM` | `perplexity/pplx-embed-v2-context-0.6b` / `1024` | **Phải trùng** cấu hình lúc build KG |
+| `KG_QUERY_INPUT_TYPE` / `KG_DOCUMENT_INPUT_TYPE` | `query` / `document` | Embedding bất đối xứng (trường `input_type` của OpenRouter) |
+| `KG_QUERY_MODE` | `mix` | `mix` \| `local` \| `global` \| `hybrid` \| `naive` |
+| `KG_CHUNK_TOP_K` / `KG_TOP_K` | `10` / `40` | Số chunk ngữ cảnh / số thực thể–quan hệ lấy từ đồ thị |
+| `KG_WORKING_DIR` | `data/kg_storage` | Thư mục output LightRAG |
+| `DOCS_DIR` | `data` | Tài liệu Markdown gốc cho popup trích dẫn |
+| `MAX_RETRIES` | `3` | Số lần retry của ChatOpenAI (lớp retry duy nhất cho LLM trả lời) |
+| `API_CORS_ORIGINS` | `[]` (tắt CORS) | JSON list origin được phép gọi API từ trình duyệt, ví dụ `["http://localhost:5173"]` |
+
+### 3. Đưa knowledge graph vào dự án
+
+**Nhận dự án từ người khác (không có Build-knowledge-graph):** `data/` không nằm trong git. Xin gói
+`rag-chatbot-data.zip` (~630 MB, chứa 40 file `.md` và `data/kg_storage/`) rồi giải nén ở thư mục gốc repo:
+
+```bash
+unzip rag-chatbot-data.zip        # tạo data/*.md và data/kg_storage/ (12 file)
+uv run rag-cli status             # kỳ vọng: 40 / 5460 / 42120 / 103386
+```
+
+Gói này không có `kv_store_llm_response_cache.json` (392 MB, cache LLM lúc build KG). Chatbot không cần
+file này. Nó chỉ cần khi nạp thêm tài liệu vào KG bên Build-knowledge-graph.
+
+KG được build trong dự án **Build-knowledge-graph** (`./scripts/build_duoc_ly_kg.sh`), không build trong chatbot.
+Nếu có sẵn dự án đó trên máy, copy output sang (giữ bản gốc):
+
+```bash
+rsync -a --exclude scan_spool ../Build-knowledge-graph/rag_storage_duoc_ly/ data/kg_storage/
+uv run rag-cli build-pages        # tính số trang cho chunk (~1 giây; server cũng tự tính khi thiếu)
+uv run rag-cli status             # kỳ vọng: 40 tài liệu / 5460 chunk / 42120 thực thể / 103386 quan hệ
+```
+
+Tài liệu Markdown gốc (dùng cho popup trích dẫn) đặt ở `data/*.md`. Đó cũng là bộ file đầu vào của
+Build-knowledge-graph, tên file phải trùng `file_path` trong KG.
+
+### 4. Chạy web UI
+
+```bash
+uv run rag-serve          # http://127.0.0.1:8000   (Swagger: /docs)
+```
+
+- Khi khởi động, server nạp KG ở thread nền mất khoảng 20–30 giây. Trong lúc đó `/api/status` trả
+  `state: loading` và câu hỏi nhận HTTP 503. Sidebar tự cập nhật khi KG sẵn sàng.
+- **RAM**: tiến trình chiếm khoảng 3–4 GB sau khi nạp KG. Chỉ chạy **một** worker, và không chạy
+  `lightrag-server` của Build-knowledge-graph song song trên máy 7 GB RAM.
+- Nếu `.env` không có API key, KG sẽ nạp ở câu hỏi đầu tiên có key dán từ giao diện.
+- Frontend được phục vụ cùng origin với API nên mặc định không cần CORS. Nếu chạy frontend ở port khác
+  (dev server riêng), thêm origin đó vào `API_CORS_ORIGINS`. Không dùng `["*"]`: mọi website khác sẽ gọi
+  được API và tiêu API key trong `.env`.
+
+API của trình xem đồ thị (xem thêm ở `/docs`):
+
+| Endpoint | Mô tả |
+|---|---|
+| `GET /api/graph/labels?q=&limit=20` | Tên thực thể chứa `q`; để trống `q` thì trả các thực thể nhiều liên kết nhất |
+| `GET /api/graph/subgraph?label=*&max_depth=2&max_nodes=150` | Vùng lân cận của `label` (`*` = tổng quan), tối đa 1000 nút |
+| `GET /api/graph/entities?name=A&name=B` | Loại, mô tả, nguồn của các thực thể theo tên |
+
+### 5. CLI
+
+```bash
+uv run rag-cli status
+uv run rag-cli ask "Cơ chế kháng vancomycin của Enterococcus là gì?"
+uv run rag-cli ask "What is the mechanism of action of beta-lactams?" --mode local --top-k 5
+uv run rag-cli chat                 # nhiều lượt, nhớ 5 lượt; /clear, /status, /exit
+uv run rag-cli build-pages --force  # tính lại số trang sau khi copy KG mới
+```
+
+Mỗi lệnh `ask`/`chat`/`status` tự nạp KG (khoảng 20 giây) rồi giải phóng khi kết thúc.
+
+---
+
+## 🔄 Cập nhật knowledge graph (thêm tài liệu)
+
+Phiên bản này **không** hỗ trợ upload/ingest tài liệu từ chatbot. Quy trình:
+
+1. Thêm file `.md` vào `INPUT_DIR` của Build-knowledge-graph rồi chạy `./scripts/build_duoc_ly_kg.sh`.
+2. Dừng `lightrag-server`, dừng `rag-serve`.
+3. Copy lại output: `rsync -a --delete --exclude scan_spool ../Build-knowledge-graph/rag_storage_duoc_ly/ data/kg_storage/`.
+   `--delete` sẽ xoá `chunk_pages.json`; file này tự sinh lại.
+4. Copy file `.md` mới vào `data/` (cho popup trích dẫn), rồi `uv run rag-cli build-pages` và `uv run rag-serve`.
+
+Đổi model embedding nghĩa là phải build lại toàn bộ KG bên Build-knowledge-graph, và cập nhật `KG_EMBEDDING_*` cho khớp.
+
+---
+
+## 🧪 Kiểm thử & đánh giá
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run pytest                                          # offline, không cần API key/KG
+RUN_KG_INTEGRATION=1 uv run pytest -m integration -s   # chạy trên KG thật (tốn vài cent)
+uv run python -m eval.run_eval --retrieval-only        # Hit@K (file + trang) cho 5 mode
+uv run python -m eval.run_eval                         # + correctness, refusal, bộ nhớ → eval/report.md
 ```
 
 ---
 
-## 🚀 Cài đặt nhanh
+## 🔒 Lưu ý
 
-Yêu cầu: **Python 3.10+**.
-
-```bash
-# 1. Clone repository
-git clone <url-repo-cua-ban>
-cd chatbot
-
-# 2. Tạo và kích hoạt môi trường ảo
-python3 -m venv .venv
-source .venv/bin/activate      # Linux/macOS
-# .venv\Scripts\activate       # Windows
-
-# 3. Cài đặt thư viện & package nội bộ
-pip install -r requirements.txt
-pip install -e . --no-deps
-
-# 4. Tạo file cấu hình từ mẫu
-cp .env.example .env
-```
-
-*(Tùy chọn)* Nếu muốn dùng embedding HuggingFace cục bộ hoặc Cross-Encoder Rerank (`USE_RERANK=true`):
-```bash
-pip install langchain-huggingface sentence-transformers
-```
-
----
-
-## ⚙️ Cấu hình & Chạy theo từng Mode
-
-Đặt các file PDF vào thư mục cấu hình bởi `PDF_DIR` trong `.env` (mặc định `data/pdfs` hoặc đường dẫn thư mục PDF của bạn — hỗ trợ quét đệ quy thư mục con).
-
-### Cách A: API Mode với Google Gemini (Miễn phí, nhanh, tiếng Việt tốt)
-1. Tạo API key miễn phí tại [Google AI Studio](https://aistudio.google.com/apikey).
-2. Cấu hình trong `.env`:
-   ```env
-   MODE=api
-   API_PROVIDER=google
-   GOOGLE_API_KEY=AIza...              # cũng hỗ trợ alias GEMINI_API_KEY
-   API_LLM_MODEL=gemini-3.5-flash-lite
-   API_EMBEDDING_MODEL=models/gemini-embedding-001
-   EMBEDDING_BATCH_SIZE=32             # tránh rate limit trên Free Tier
-   PDF_DIR=data/pdfs
-   ```
-3. Index tài liệu và chạy:
-   ```bash
-   python -m app.cli ingest --mode api --provider google
-   python -m app.cli chat --mode api --provider google
-   ```
-
-### Cách B: API Mode với OpenAI / Anthropic
-```env
-MODE=api
-API_PROVIDER=openai                   # openai | anthropic
-OPENAI_API_KEY=sk-...
-API_LLM_MODEL=gpt-4o-mini
-API_EMBEDDING_MODEL=text-embedding-3-small
-```
-> **Lưu ý**: Nếu dùng `API_PROVIDER=anthropic`, cần bổ sung `OPENAI_API_KEY` hoặc `GOOGLE_API_KEY` cho bước tạo embedding (vì Anthropic chưa có API embedding riêng).
-
-### Cách C: Local Mode với Ollama (Hoàn toàn Offline, bảo mật dữ liệu)
-1. Cài đặt [Ollama](https://ollama.com/) và tải model:
-   ```bash
-   ollama pull qwen2.5:7b
-   ollama pull bge-m3
-   ```
-   > **Yêu cầu phần cứng gợi ý**: model 7B lượng tử 4-bit cần khoảng **8 GB RAM/VRAM** (khuyến nghị 16 GB RAM nếu chạy CPU). Với máy cấu hình thấp hơn có thể dùng `qwen2.5:3b`.
-2. Cấu hình `.env`:
-   ```env
-   MODE=local
-   LOCAL_BACKEND=ollama
-   OLLAMA_BASE_URL=http://localhost:11434
-   LOCAL_LLM_MODEL=qwen2.5:7b
-   LOCAL_EMBEDDING_MODEL=bge-m3
-   ```
-3. Index và chạy:
-   ```bash
-   python -m app.cli ingest --mode local
-   python -m app.cli chat --mode local
-   ```
-
----
-
-## 💻 Hướng dẫn sử dụng
-
-### 1. Giao diện Web (Streamlit)
-```bash
-streamlit run app/streamlit_app.py
-```
-Các thao tác trực tiếp trên giao diện:
-- **Quản lý hội thoại**: Tạo mới, chuyển đổi, đổi tên, xóa cuộc trò chuyện; theo dõi bộ đếm `đang nhớ x/5 lượt`.
-- **Cấu hình linh hoạt**: Chuyển `api` ↔ `local`, đổi model, dán API key tạm thời, chọn kiểu truy xuất (`hybrid` / `semantic` / `keyword`), chỉnh `Top K` và lọc theo tài liệu.
-- **Quản lý PDF**: Upload trực tiếp nhiều file PDF (tối đa `50 MB/file`), bấm **Index tài liệu** hoặc **Reset & Index**.
-
-### 2. Giao diện dòng lệnh (CLI)
-```bash
-# Kiểm tra cấu hình & trạng thái collection hiện tại
-python -m app.cli status
-
-# Index PDF (chỉ xử lý file mới/đổi; thêm --reset để xóa và index lại từ đầu)
-python -m app.cli ingest [--reset] [--mode api|local] [--pdf-dir data/pdfs]
-
-# Hỏi 1 câu đơn lẻ (có streaming)
-python -m app.cli ask "WAFFLED khai thác lỗ hổng gì để vượt qua WAF?"
-
-# Lọc phạm vi tìm kiếm theo tên file hoặc thư mục chủ đề
-python -m app.cli ask "What is CRYSTALS-Kyber?" --source "Quantum Security"
-
-# Hội thoại nhiều lượt (nhớ 5 lượt gần nhất; hỗ trợ /clear, /status, /exit)
-python -m app.cli chat --mode local
-```
-
----
-
-## 🧪 Kiểm thử & Đánh giá
-
-### Chạy Lint & Unit/Integration Tests (không cần internet / API key)
-```bash
-ruff check .
-pytest
-```
-
-### Chạy bộ đánh giá định lượng (`eval/run_eval.py`)
-```bash
-# Chỉ benchmark Hit Rate@K (semantic vs keyword vs hybrid)
-python -m eval.run_eval --mode local --retrieval-only
-
-# Đánh giá đầy đủ cả 2 mode và xuất báo cáo ra eval/report.md
-python -m eval.run_eval --mode both
-```
-
-**Kết quả đánh giá thực nghiệm** trên 22 câu hỏi ([eval/report.md](eval/report.md)):
-
-| Mode | LLM | Embedding | Hit@K Semantic | Hit@K Keyword | Hit@K Hybrid | Correctness | Refusal Rate | Retrieval (ms) | E2E (s) | 5-Turn Memory |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|:---:|
-| `local` | `qwen2.5:3b` | `bge-m3` | 93.8% | 81.2% | 93.8% | 93.8% | 100.0% | 79.3 | 1.46 | ✅ |
-
----
-
-## 🔒 Lưu ý & FAQ
-
-- **Bảo mật API Key & Dữ liệu**: File `.env`, `data/vectorstore/` và `data/conversations.json` đã được đưa vào `.gitignore`. Với tài liệu mật/nội bộ, khuyến nghị dùng **Local Mode (Ollama)** để dữ liệu không rời khỏi máy.
-- **Đổi Embedding Model**: Mỗi embedding model có collection riêng; sau khi đổi model, chỉ cần chạy lại `python -m app.cli ingest` cho mode đó.
-- **PDF scan / Bảng biểu phức tạp**: Hệ thống tự cảnh báo các trang gần như không có text (nghi scan) và bỏ qua file hỏng/có mật khẩu mà không dừng pipeline. Bảng biểu phức tạp trong PDF có thể bị giảm độ chính xác cấu trúc.
+- `.env`, `data/` (tài liệu, `kg_storage/`, `conversations.json`) đều nằm trong `.gitignore`.
+- Câu hỏi, keyword và đoạn ngữ cảnh được gửi tới OpenRouter. Hãy cân nhắc chính sách dữ liệu của
+  nhà cung cấp model đã chọn.
+- Nội dung y khoa trả về chỉ mang tính tham khảo từ tài liệu, không thay thế chỉ định của bác sĩ.

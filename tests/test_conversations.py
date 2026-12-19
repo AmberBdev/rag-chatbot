@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from rag.conversations import DEFAULT_CONVERSATION_TITLE, ConversationStore
@@ -39,13 +40,15 @@ def test_auto_title_and_clear_messages(tmp_path: Path) -> None:
     store = ConversationStore(tmp_path / "conversations.json")
     conv = store.create()
 
-    long_prompt = "Giải thích chi tiết quy trình đánh giá hiệu năng hệ thống RAG với tài liệu PDF dài"
-    store.append_message(conv.id, "user", long_prompt)
-    store.append_message(
+    long_prompt = "Giải thích chi tiết quy trình đánh giá hiệu năng hệ thống RAG với tài liệu dài"
+    store.append_exchange(
         conv.id,
-        "assistant",
+        long_prompt,
         "Đây là câu trả lời.",
-        citations=[{"source": "doc.pdf", "page": 2, "snippet": "trích đoạn"}],
+        extra={
+            "citations": [{"source": "doc.md", "page": 2, "snippet": "trích đoạn"}],
+            "graph": None,
+        },
     )
 
     updated = store.get(conv.id)
@@ -53,11 +56,12 @@ def test_auto_title_and_clear_messages(tmp_path: Path) -> None:
     assert updated.title != DEFAULT_CONVERSATION_TITLE
     assert updated.title.endswith("…")
     assert len(updated.messages) == 2
-    assert updated.messages[1]["citations"][0]["source"] == "doc.pdf"
+    assert updated.messages[1]["citations"][0]["source"] == "doc.md"
+    assert "graph" not in updated.messages[1]
 
     # Subsequent user message should not overwrite the title
     first_title = updated.title
-    store.append_message(conv.id, "user", "Câu hỏi thứ hai")
+    store.append_exchange(conv.id, "Câu hỏi thứ hai", "Trả lời hai")
     assert store.get(conv.id).title == first_title  # type: ignore[union-attr]
 
     # Clear messages keeps the conversation entry
@@ -72,8 +76,7 @@ def test_sync_memory_hydrates_sliding_window(tmp_path: Path) -> None:
     conv = store.create("Test memory")
 
     for i in range(1, 5):
-        store.append_message(conv.id, "user", f"Câu hỏi {i}")
-        store.append_message(conv.id, "assistant", f"Trả lời {i}")
+        store.append_exchange(conv.id, f"Câu hỏi {i}", f"Trả lời {i}")
 
     # Simulate fresh app restart with new store and memory_store
     reloaded_store = ConversationStore(store_path)
@@ -98,3 +101,28 @@ def test_corrupted_json_recovers_gracefully(tmp_path: Path) -> None:
     assert store.list_conversations() == []
     conv = store.create("Khôi phục")
     assert store.get(conv.id) is not None
+
+
+def test_append_exchange_is_thread_safe(tmp_path: Path) -> None:
+    store = ConversationStore(tmp_path / "conv.json")
+    conv = store.create()
+
+    def worker(n: int) -> None:
+        for i in range(20):
+            store.append_exchange(conv.id, f"q{n}-{i}", f"a{n}-{i}", extra={"citations": [n]})
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    reloaded = ConversationStore(tmp_path / "conv.json").get(conv.id)
+    assert reloaded is not None
+    messages = reloaded.messages
+    assert len(messages) == 8 * 20 * 2
+    # Questions and answers stay paired even under concurrency.
+    for question, answer in zip(messages[::2], messages[1::2], strict=True):
+        assert question["role"] == "user"
+        assert answer["role"] == "assistant"
+        assert answer["content"] == "a" + question["content"][1:]
